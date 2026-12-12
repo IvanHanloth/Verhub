@@ -15,6 +15,7 @@ import {
 import { UNKNOWN_TZ_OFFSET } from "../common/client-clock"
 import { resolveTzOffset } from "../stats/region-timezone"
 import { provinceName } from "../stats/province-names"
+import { UNKNOWN_REGION } from "../stats/request-stats.service"
 import { andAll, compileFilters } from "./dsl/compile"
 import type { EventFilterDto } from "./dto/event-filter.dto"
 import type {
@@ -316,6 +317,89 @@ export class EventsStatsService {
     `
 
     return rows.map((row) => ({ bucket: Number(row.bucket), count: Number(row.value) }))
+  }
+
+  /**
+   * 明细上的分组统计，DSL 的 breakdown 走这条路。
+   *
+   * 与 getBreakdown 的区别是认度量与属性条件：汇总表既没有 distinctId 也没有
+   * properties，按人去重或带条件的分布只能从明细算。
+   *
+   * `total` 是不分组时的整体值而不是各桶之和——同一个人可以落进多个桶，
+   * 独立用户数按桶相加会重复计人。
+   */
+  async breakdownDetail(
+    projectKey: string,
+    range: StatsRange,
+    options: {
+      eventName?: string
+      groupBy: { kind: "property" | "platform" | "region" | "event"; key?: string }
+      filters: EventFilterDto[] | undefined
+      measure: "count" | "unique_users" | "count_per_user"
+      limit: number
+    },
+  ): Promise<{ total: number; buckets: CountBucket[] }> {
+    const { groupBy, measure } = options
+    const conditions = andAll(compileFilters(options.filters))
+    const eventCondition = options.eventName
+      ? Prisma.sql`AND "eventName" = ${options.eventName}`
+      : Prisma.empty
+    // 平台与地区的缺省值同汇总表的哨兵，两条路径分出来的桶才对得上。
+    const dimension =
+      groupBy.kind === "property"
+        ? Prisma.sql`"properties" ->> ${groupBy.key ?? ""}`
+        : groupBy.kind === "platform"
+          ? Prisma.sql`COALESCE("platform"::text, ${Platform.OTHERS})`
+          : groupBy.kind === "region"
+            ? Prisma.sql`COALESCE("countryCode", ${UNKNOWN_REGION})`
+            : Prisma.sql`"eventName"`
+    const scope = Prisma.sql`
+      FROM "EventRecord"
+      WHERE "projectKey" = ${projectKey}
+        AND "occurredAt" >= ${range.startTime}
+        AND "occurredAt" <= ${range.endTime}
+        ${eventCondition}
+        AND ${conditions}
+    `
+
+    type Row = { value: string | null; events: bigint; users: bigint }
+    const [rows, totals] = await Promise.all([
+      this.prisma.$queryRaw<Row[]>`
+        SELECT ${dimension} AS value, COUNT(*) AS events, COUNT(DISTINCT "distinctId") AS users
+        ${scope}
+        GROUP BY 1
+      `,
+      this.prisma.$queryRaw<Array<Omit<Row, "value">>>`
+        SELECT COUNT(*) AS events, COUNT(DISTINCT "distinctId") AS users
+        ${scope}
+      `,
+    ])
+
+    const pick = (row: { events: bigint; users: bigint }): number => {
+      const events = Number(row.events)
+      const users = Number(row.users)
+      if (measure === "unique_users") return users
+      if (measure === "count_per_user") return users === 0 ? 0 : events / users
+      return events
+    }
+
+    const buckets = rows
+      .map((row) => ({
+        key: row.value ?? "",
+        label:
+          row.value === null
+            ? "（未上报）"
+            : groupBy.kind === "property"
+              ? row.value
+              : this.label(groupBy.kind, row.value),
+        count: pick(row),
+      }))
+      .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
+
+    return {
+      total: totals[0] ? pick(totals[0]) : 0,
+      buckets: buckets.slice(0, options.limit),
+    }
   }
 
   /** 区间内的独立标识数，DSL 的 count_per_user 拿它当分母。 */

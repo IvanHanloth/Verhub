@@ -13309,7 +13309,7 @@ export const openApiDocument: OpenApiDocument = {
         type: "object",
         required: ["start_time", "end_time", "type"],
         description:
-          "形状随 type 变化：timeseries 返回 series，breakdown 返回 total 与 buckets，value 返回 values 与 result。",
+          "形状随 type 变化：timeseries 返回 series，breakdown 返回 total 与 buckets，value 返回 values 与 result。\n\nbreakdown 只算第一个事件，按它的 measure 与 filters（叠加公共 filters）分组； total 是不分组时的整体值，measure 为 unique_users 时不等于各桶之和， 因为同一个标识可以落进多个桶。\n",
         properties: {
           start_time: {
             type: "integer",

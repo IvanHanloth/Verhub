@@ -126,14 +126,32 @@ export class EventsQueryService {
       throw new BadRequestException("group_by.kind 为 property 时必须提供 key")
     }
 
-    const result = await this.statsService.getBreakdown(projectKey, range, {
-      dimension: groupBy.kind,
-      property_key: groupBy.key,
-      event_name: groupBy.kind === "event" ? undefined : event.name,
+    // 按事件名分组时各事件自己的条件无处安放，只认公共条件。
+    const filters =
+      groupBy.kind === "event"
+        ? [...(query.filters ?? [])]
+        : [...(query.filters ?? []), ...(event.filters ?? [])]
+
+    // 纯计数、无条件、非属性维度可以直接从小时汇总回答：更快，而且汇总的保留期
+    // 比明细长，能看到明细已经清掉的时段。其余情况汇总表答不了，必须走明细。
+    if (event.measure === "count" && !filters.length && groupBy.kind !== "property") {
+      const result = await this.statsService.getBreakdown(projectKey, range, {
+        dimension: groupBy.kind,
+        event_name: groupBy.kind === "event" ? undefined : event.name,
+        limit: query.limit,
+        start_time: range.startTime,
+        end_time: range.endTime,
+        tz_offset_minutes: query.tz_offset_minutes,
+      })
+      return { type: "breakdown", total: result.total, buckets: result.buckets }
+    }
+
+    const result = await this.statsService.breakdownDetail(projectKey, range, {
+      eventName: groupBy.kind === "event" ? undefined : event.name,
+      groupBy,
+      filters,
+      measure: event.measure,
       limit: query.limit,
-      start_time: range.startTime,
-      end_time: range.endTime,
-      tz_offset_minutes: query.tz_offset_minutes,
     })
 
     return { type: "breakdown", total: result.total, buckets: result.buckets }

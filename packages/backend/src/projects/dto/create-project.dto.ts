@@ -16,6 +16,7 @@ import {
 } from "class-validator"
 
 import { LOCALE_PATTERN, MAX_LOCALE_LENGTH, NormalizeLocale } from "../../common/locale"
+import { MAX_EVENT_NEW_IDS_PER_IP_DAILY } from "../../events/event-config"
 import {
   MAX_EVENT_RETENTION_DAYS,
   MAX_STATS_RETENTION_DAYS,
@@ -144,6 +145,30 @@ export class CreateProjectDto {
   @Min(MIN_EVENT_RETENTION_DAYS)
   @Max(MAX_EVENT_RETENTION_DAYS)
   event_retention_days?: number
+
+  /**
+   * 事件名白名单。开启后只接受已登记的事件名，未登记的跳过且不再自动登记。
+   *
+   * 上报端点是公开的，不开的话任何人都能往事件清单里塞名字。
+   */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    value === undefined ? undefined : value === true || value === "true" || value === "1",
+  )
+  @IsBoolean()
+  event_allowlist_enabled?: boolean
+
+  /**
+   * 单个来源地址每天能带进来的新匿名标识数，0 表示不限，默认 200。
+   *
+   * 挡的是换着 distinct_id 刷用户数；已经出现过的标识不受影响。
+   */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => (value === undefined ? undefined : Number(value)))
+  @IsInt()
+  @Min(0)
+  @Max(MAX_EVENT_NEW_IDS_PER_IP_DAILY)
+  event_new_ids_per_ip_daily?: number
 
   @NullableStringTransform()
   @ValidateIf((_object, value) => value !== null && value !== undefined)

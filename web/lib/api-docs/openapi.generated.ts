@@ -6021,7 +6021,7 @@ export const openApiDocument: OpenApiDocument = {
         tags: ["Events"],
         summary: "查询事件定义",
         description:
-          "列出该项目已出现过的事件。定义由采集端自动发现，**没有对应的创建接口**—— 客户端上报什么事件名，这里就会出现什么。`range_count` 是查询区间内的上报量， 供选择器把常用事件排在前面。\n",
+          "列出该项目已出现过的事件。定义通常由采集端自动发现——客户端上报什么事件名， 这里就会出现什么；开了事件名白名单的项目则需要先用 POST 手工登记。`range_count` 是查询区间内的上报量， 供选择器把常用事件排在前面。\n",
         "x-verhub-doc": true,
         security: [
           {
@@ -6075,6 +6075,106 @@ export const openApiDocument: OpenApiDocument = {
                 },
               },
             },
+          },
+          "401": {
+            $ref: "#/components/responses/Unauthorized",
+          },
+          "404": {
+            $ref: "#/components/responses/NotFound",
+          },
+        },
+      },
+      post: {
+        tags: ["Events"],
+        summary: "手工登记事件",
+        description:
+          "登记一个事件名。平时用不上——定义由采集端自动发现。它是给事件名白名单 （项目的 `event_allowlist_enabled`）准备的：开启后未登记的事件名会被拒收， 需要先在这里登记。\n\n事件名的归一化规则同上报（小写、去首尾空白）。已存在时返回 409，不覆盖 既有的显示名与描述。\n",
+        "x-verhub-doc": true,
+        security: [
+          {
+            BearerAuth: [],
+          },
+          {
+            ApiKeyAuth: [],
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/CreateEventDefinitionDto",
+              },
+            },
+          },
+        },
+        responses: {
+          "201": {
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/EventDefinitionItem",
+                },
+              },
+            },
+          },
+          "400": {
+            $ref: "#/components/responses/BadRequest",
+          },
+          "401": {
+            $ref: "#/components/responses/Unauthorized",
+          },
+          "404": {
+            $ref: "#/components/responses/NotFound",
+          },
+          "409": {
+            description: "该事件名已登记",
+          },
+        },
+      },
+    },
+    "/admin/projects/{projectKey}/events/purge": {
+      parameters: [
+        {
+          $ref: "#/components/parameters/ProjectKeyByPath",
+        },
+      ],
+      post: {
+        tags: ["Events"],
+        summary: "按条件批量清除事件",
+        description:
+          "按接收时间段加上标识、来源地址前缀、事件名中的至少一项，批量删除事件明细， 并从小时汇总与日活去重里扣掉对应的量。用于清理被刷进来的垃圾数据。\n\n默认是预览（`dry_run` 为 true），只返回命中的数量。时间段按**服务端接收时间** 匹配，因为伪造的上报可以随意填写发生时间。只给时间段不给其他条件会被拒绝。\n\n汇总是按删掉的量扣减而不是重算：总量准确，热力图的时区归属可能略有偏差。\n",
+        "x-verhub-doc": true,
+        security: [
+          {
+            BearerAuth: [],
+          },
+          {
+            ApiKeyAuth: [],
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/PurgeEventsDto",
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/PurgeEventsResponse",
+                },
+              },
+            },
+          },
+          "400": {
+            $ref: "#/components/responses/BadRequest",
           },
           "401": {
             $ref: "#/components/responses/Unauthorized",
@@ -7748,6 +7848,20 @@ export const openApiDocument: OpenApiDocument = {
             description:
               "事件明细与日活跃记录的保留时长（天），独立于 stats_retention_days 且默认更短。 明细带匿名标识，是可关联到个人的高频数据，不该与纯计数用同一窗口。",
           },
+          event_allowlist_enabled: {
+            type: "boolean",
+            default: false,
+            description:
+              "事件名白名单。开启后只接受已登记的事件名，未登记的跳过且不再自动登记。 上报端点是公开的，不开的话任何人都能往事件清单里塞名字。",
+          },
+          event_new_ids_per_ip_daily: {
+            type: "integer",
+            minimum: 0,
+            maximum: 100000,
+            default: 200,
+            description:
+              "单个来源地址（IPv6 按 /64）每天能带进来的新匿名标识数，0 表示不限。 超出后该来源带着新标识的整批上报被跳过；已经出现过的标识不受影响。",
+          },
           translations: {
             type: "array",
             maxItems: 32,
@@ -7857,6 +7971,20 @@ export const openApiDocument: OpenApiDocument = {
             default: 90,
             description:
               "事件明细与日活跃记录的保留时长（天），独立于 stats_retention_days 且默认更短。 明细带匿名标识，是可关联到个人的高频数据，不该与纯计数用同一窗口。",
+          },
+          event_allowlist_enabled: {
+            type: "boolean",
+            default: false,
+            description:
+              "事件名白名单。开启后只接受已登记的事件名，未登记的跳过且不再自动登记。 上报端点是公开的，不开的话任何人都能往事件清单里塞名字。",
+          },
+          event_new_ids_per_ip_daily: {
+            type: "integer",
+            minimum: 0,
+            maximum: 100000,
+            default: 200,
+            description:
+              "单个来源地址（IPv6 按 /64）每天能带进来的新匿名标识数，0 表示不限。 超出后该来源带着新标识的整批上报被跳过；已经出现过的标识不受影响。",
           },
           translations: {
             type: "array",
@@ -8618,6 +8746,8 @@ export const openApiDocument: OpenApiDocument = {
           "stats_retention_days",
           "event_collection_enabled",
           "event_retention_days",
+          "event_allowlist_enabled",
+          "event_new_ids_per_ip_daily",
           "storage_backend_id",
           "mirror_github_assets",
           "aliases",
@@ -8677,6 +8807,14 @@ export const openApiDocument: OpenApiDocument = {
           event_retention_days: {
             type: "integer",
             description: "事件明细的保留时长（天），独立于 stats_retention_days",
+          },
+          event_allowlist_enabled: {
+            type: "boolean",
+            description: "是否只接受已登记的事件名",
+          },
+          event_new_ids_per_ip_daily: {
+            type: "integer",
+            description: "单个来源地址每天能带进来的新匿名标识数，0 表示不限",
           },
           storage_backend_id: {
             type: ["string", "null"],
@@ -12619,6 +12757,105 @@ export const openApiDocument: OpenApiDocument = {
               $ref: "#/components/schemas/EventDefinitionItem",
             },
           },
+        },
+      },
+      CreateEventDefinitionDto: {
+        type: "object",
+        required: ["name"],
+        properties: {
+          name: {
+            type: "string",
+            minLength: 1,
+            maxLength: 64,
+            description:
+              "事件名，只允许小写字母、数字、下划线、点、冒号与连字符；大写会被转成小写。",
+          },
+          display_name: {
+            type: "string",
+            maxLength: 128,
+          },
+          description: {
+            type: "string",
+            maxLength: 512,
+          },
+        },
+        example: {
+          name: "checkout_clicked",
+          display_name: "点击结算",
+        },
+      },
+      PurgeEventsDto: {
+        type: "object",
+        required: ["start_time", "end_time"],
+        description:
+          "除时间段外，distinct_ids、ip_prefix、event_name 至少提供一项，多项之间取交集。",
+        properties: {
+          start_time: {
+            type: "integer",
+            minimum: 0,
+            description: "接收时间下界（Unix 秒，含）。",
+          },
+          end_time: {
+            type: "integer",
+            minimum: 0,
+            description: "接收时间上界（Unix 秒，含）。",
+          },
+          distinct_ids: {
+            type: "array",
+            maxItems: 500,
+            items: {
+              type: "string",
+              maxLength: 128,
+            },
+          },
+          ip_prefix: {
+            type: "string",
+            maxLength: 64,
+            description:
+              "来源地址前缀，与落库的地址做前缀匹配。明细里的地址默认是截断过的 （IPv4 末段清零），所以通常给到网段。",
+          },
+          event_name: {
+            type: "string",
+            maxLength: 64,
+          },
+          dry_run: {
+            type: "boolean",
+            default: true,
+            description: "为 true 时只统计命中数量，不删除。",
+          },
+        },
+        example: {
+          start_time: 1760000000,
+          end_time: 1760003600,
+          ip_prefix: "203.0.113.",
+          dry_run: true,
+        },
+      },
+      PurgeEventsResponse: {
+        type: "object",
+        required: ["dry_run", "matched", "distinct_ids", "deleted"],
+        properties: {
+          dry_run: {
+            type: "boolean",
+          },
+          matched: {
+            type: "integer",
+            description: "命中的事件明细条数。",
+          },
+          distinct_ids: {
+            type: "integer",
+            description: "命中的明细涉及的匿名标识数。",
+          },
+          deleted: {
+            type: "integer",
+            description: "实际删除的明细条数；预览时恒为 0。",
+          },
+        },
+        example: {
+          dry_run: true,
+          matched: 1280,
+          distinct_ids: 640,
+          deleted: 0,
         },
       },
       UpdateEventDefinitionDto: {

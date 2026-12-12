@@ -96,3 +96,10 @@ export function clampOccurredAt(
 
   return value
 }
+
+/**
+ * 项目级「单个来源地址每天的新匿名标识数」的可配上限。
+ *
+ * 再大就等于不限，直接填 0 更诚实。
+ */
+export const MAX_EVENT_NEW_IDS_PER_IP_DAILY = 100_000

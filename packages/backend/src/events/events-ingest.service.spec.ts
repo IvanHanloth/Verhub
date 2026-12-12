@@ -18,13 +18,28 @@ const ORIGIN: ClientOrigin = {
 
 function createPrismaMock() {
   return {
-    project: { findUnique: jest.fn().mockResolvedValue({ eventCollectionEnabled: true }) },
+    project: {
+      findUnique: jest.fn().mockResolvedValue({
+        eventCollectionEnabled: true,
+        eventAllowlistEnabled: false,
+        eventNewIdsPerIpDaily: 50,
+      }),
+    },
+    eventDefinition: { findMany: jest.fn().mockResolvedValue([]) },
+    eventNewIdentity: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      count: jest.fn().mockResolvedValue(0),
+      createMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     eventRecord: {
       createMany: jest.fn().mockResolvedValue({ count: 0 }),
       findMany: jest.fn().mockResolvedValue([]),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
-    eventActiveUser: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    eventActiveUser: {
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
     $executeRaw: jest.fn().mockResolvedValue(1),
     $transaction: jest.fn((operations: Promise<unknown>[]) => Promise.all(operations)),
   }
@@ -279,5 +294,145 @@ describe("EventsIngestService.deleteSubject", () => {
     })
     // EventStat 是纯计数、不含标识符，按 GDPR Recital 26 属于匿名数据，不在删除范围内。
     expect(rawCallsFor(prisma, "EventStat")).toHaveLength(0)
+  })
+})
+
+describe("EventsIngestService.ingest hardening", () => {
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(1_760_000_100 * 1000)
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  function project(overrides: Record<string, unknown> = {}) {
+    return {
+      eventCollectionEnabled: true,
+      eventAllowlistEnabled: false,
+      eventNewIdsPerIpDaily: 50,
+      ...overrides,
+    }
+  }
+
+  it("keeps only registered event names when the allowlist is on", async () => {
+    const { service, prisma } = build()
+    prisma.project.findUnique.mockResolvedValue(project({ eventAllowlistEnabled: true }))
+    prisma.eventDefinition.findMany.mockResolvedValue([{ name: "checkout_clicked" }])
+    prisma.eventRecord.createMany.mockResolvedValue({ count: 1 })
+
+    const result = await service.ingest(
+      "demo",
+      dto({
+        events: [
+          { event_id: "e1", name: "checkout_clicked" },
+          { event_id: "e2", name: "made_up_by_someone" },
+        ],
+      }),
+      ORIGIN,
+      false,
+    )
+
+    expect(result).toEqual({ accepted: 1, skipped: 1, suppressed: false })
+    const rows = prisma.eventRecord.createMany.mock.calls[0][0].data
+    expect(rows.map((row: { eventName: string }) => row.eventName)).toEqual(["checkout_clicked"])
+  })
+
+  it("writes nothing and spends no quota when every name is unregistered", async () => {
+    const { service, prisma } = build()
+    prisma.project.findUnique.mockResolvedValue(project({ eventAllowlistEnabled: true }))
+
+    const result = await service.ingest("demo", dto(), ORIGIN, false)
+
+    expect(result).toEqual({ accepted: 0, skipped: 2, suppressed: false })
+    expect(prisma.eventRecord.createMany).not.toHaveBeenCalled()
+    expect(prisma.eventNewIdentity.createMany).not.toHaveBeenCalled()
+  })
+
+  it("drops the batch once a source has brought in its daily share of new identities", async () => {
+    const { service, prisma } = build()
+    prisma.project.findUnique.mockResolvedValue(project({ eventNewIdsPerIpDaily: 3 }))
+    prisma.eventNewIdentity.count.mockResolvedValue(3)
+
+    const result = await service.ingest("demo", dto(), ORIGIN, false)
+
+    expect(result).toEqual({ accepted: 0, skipped: 2, suppressed: false })
+    expect(prisma.eventRecord.createMany).not.toHaveBeenCalled()
+  })
+
+  it("records a new identity against the hashed source, never the raw address", async () => {
+    const { service, prisma } = build()
+    prisma.eventRecord.createMany.mockResolvedValue({ count: 2 })
+
+    await service.ingest("demo", dto(), ORIGIN, false)
+
+    const [row] = prisma.eventNewIdentity.createMany.mock.calls[0][0].data
+    expect(row.distinctId).toBe("user-1")
+    expect(row.ipHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(JSON.stringify(row)).not.toContain("203.0.113.7")
+  })
+
+  it("lets a known identity through even when the source is over quota", async () => {
+    const { service, prisma } = build()
+    prisma.project.findUnique.mockResolvedValue(project({ eventNewIdsPerIpDaily: 1 }))
+    prisma.eventActiveUser.findFirst.mockResolvedValue({ id: "seen" })
+    prisma.eventNewIdentity.count.mockResolvedValue(99)
+    prisma.eventRecord.createMany.mockResolvedValue({ count: 2 })
+
+    const result = await service.ingest("demo", dto(), ORIGIN, false)
+
+    expect(result.accepted).toBe(2)
+    expect(prisma.eventNewIdentity.createMany).not.toHaveBeenCalled()
+  })
+
+  it("does not charge the same new identity twice in one day", async () => {
+    const { service, prisma } = build()
+    prisma.project.findUnique.mockResolvedValue(project({ eventNewIdsPerIpDaily: 1 }))
+    prisma.eventNewIdentity.findFirst.mockResolvedValue({ id: "today" })
+    prisma.eventNewIdentity.count.mockResolvedValue(1)
+    prisma.eventRecord.createMany.mockResolvedValue({ count: 2 })
+
+    const result = await service.ingest("demo", dto(), ORIGIN, false)
+
+    expect(result.accepted).toBe(2)
+    expect(prisma.eventNewIdentity.createMany).not.toHaveBeenCalled()
+  })
+
+  it("skips the quota when it is disabled or the source address is unknown", async () => {
+    const off = build()
+    off.prisma.project.findUnique.mockResolvedValue(project({ eventNewIdsPerIpDaily: 0 }))
+    off.prisma.eventRecord.createMany.mockResolvedValue({ count: 2 })
+    await off.service.ingest("demo", dto(), ORIGIN, false)
+    expect(off.prisma.eventActiveUser.findFirst).not.toHaveBeenCalled()
+
+    const anonymous = build()
+    anonymous.prisma.eventRecord.createMany.mockResolvedValue({ count: 2 })
+    await anonymous.service.ingest("demo", dto(), { ...ORIGIN, ip: null }, false)
+    expect(anonymous.prisma.eventActiveUser.findFirst).not.toHaveBeenCalled()
+  })
+
+  it("stores only first-level scalar properties", async () => {
+    const { service, prisma } = build()
+    prisma.eventRecord.createMany.mockResolvedValue({ count: 1 })
+
+    await service.ingest(
+      "demo",
+      dto({
+        events: [
+          {
+            event_id: "e1",
+            name: "checkout_clicked",
+            properties: { plan: "pro", seats: 3, nested: { a: 1 }, list: [1, 2], gone: null },
+          },
+        ],
+      }),
+      ORIGIN,
+      false,
+    )
+
+    expect(prisma.eventRecord.createMany.mock.calls[0][0].data[0].properties).toEqual({
+      plan: "pro",
+      seats: 3,
+    })
   })
 })

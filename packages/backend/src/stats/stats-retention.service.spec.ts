@@ -11,6 +11,7 @@ function createPrismaMock() {
     eventStat: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     eventRecord: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     eventActiveUser: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    eventNewIdentity: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
   }
 }
 

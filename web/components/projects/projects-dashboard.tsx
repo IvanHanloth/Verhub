@@ -78,6 +78,8 @@ const MAX_STATS_RETENTION_DAYS = 365
  * 运营者自行放宽。
  */
 const DEFAULT_EVENT_RETENTION_DAYS = 90
+const DEFAULT_EVENT_NEW_IDS_PER_IP_DAILY = 200
+const MAX_EVENT_NEW_IDS_PER_IP_DAILY = 100_000
 const MIN_EVENT_RETENTION_DAYS = 1
 const MAX_EVENT_RETENTION_DAYS = 365
 
@@ -97,6 +99,8 @@ type FormState = {
   stats_retention_days: string
   event_collection_enabled: boolean
   event_retention_days: string
+  event_allowlist_enabled: boolean
+  event_new_ids_per_ip_daily: string
   /** 空串表示使用实例默认存储。 */
   storage_backend_id: string
   mirror_github_assets: boolean
@@ -120,6 +124,8 @@ const emptyForm: FormState = {
   stats_retention_days: String(DEFAULT_STATS_RETENTION_DAYS),
   event_collection_enabled: true,
   event_retention_days: String(DEFAULT_EVENT_RETENTION_DAYS),
+  event_allowlist_enabled: false,
+  event_new_ids_per_ip_daily: String(DEFAULT_EVENT_NEW_IDS_PER_IP_DAILY),
   storage_backend_id: "",
   mirror_github_assets: false,
   translations: {},
@@ -156,6 +162,23 @@ function toTimestampSeconds(value: string): number | undefined {
   }
 
   return Math.floor(millis / 1000)
+}
+
+/** 留空交给后端用默认值；0 是合法取值，表示不限。 */
+function toEventNewIdsPerIpDaily(value: string): number | undefined {
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return undefined
+  }
+
+  const limit = Number(trimmed)
+  if (!Number.isInteger(limit) || limit < 0 || limit > MAX_EVENT_NEW_IDS_PER_IP_DAILY) {
+    throw new Error(
+      `单个来源每天的新标识数必须是 0 到 ${MAX_EVENT_NEW_IDS_PER_IP_DAILY} 之间的整数`,
+    )
+  }
+
+  return limit
 }
 
 function toEventRetentionDays(value: string): number | undefined {
@@ -231,6 +254,8 @@ function toMutationInput(
     stats_retention_days: toStatsRetentionDays(form.stats_retention_days),
     event_collection_enabled: form.event_collection_enabled,
     event_retention_days: toEventRetentionDays(form.event_retention_days),
+    event_allowlist_enabled: form.event_allowlist_enabled,
+    event_new_ids_per_ip_daily: toEventNewIdsPerIpDaily(form.event_new_ids_per_ip_daily),
     storage_backend_id: form.storage_backend_id || null,
     mirror_github_assets: form.mirror_github_assets,
     // 只有编辑弹窗会填译文（新建时项目还不存在，必然没注册语言），
@@ -544,6 +569,42 @@ function ProjectFormFields({
           </span>
         </span>
       </label>
+      <label className="flex items-start gap-2 text-sm sm:col-span-2">
+        <input
+          type="checkbox"
+          checked={form.event_allowlist_enabled}
+          onChange={(event) =>
+            setForm((prev) => ({ ...prev, event_allowlist_enabled: event.target.checked }))
+          }
+          className="mt-1"
+        />
+        <span>
+          <span className="text-slate-700 dark:text-slate-300">只接受已登记的事件名</span>
+          <span className="mt-0.5 block text-xs text-slate-500 dark:text-slate-400">
+            开启后未登记的事件名会被跳过，也不再自动登记。采集接口是公开的，
+            不开的话任何人都能往事件清单里塞名字。开启前请确认客户端会上报的事件都已出现在事件定义里。
+          </span>
+        </span>
+      </label>
+      <label className="space-y-1 text-sm">
+        <span className="text-slate-700 dark:text-slate-300">单个来源每天的新标识数</span>
+        <input
+          type="number"
+          min={0}
+          max={MAX_EVENT_NEW_IDS_PER_IP_DAILY}
+          step={1}
+          placeholder={String(DEFAULT_EVENT_NEW_IDS_PER_IP_DAILY)}
+          value={form.event_new_ids_per_ip_daily}
+          onChange={(event) =>
+            setForm((prev) => ({ ...prev, event_new_ids_per_ip_daily: event.target.value }))
+          }
+          className={inputClassName}
+        />
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          同一个来源地址一天内最多带进来这么多个从未出现过的匿名标识，超出的上报被跳过；
+          已出现过的标识不受影响。填 0 表示不限。
+        </p>
+      </label>
       {storageBackends.length > 0 ? (
         <label className="space-y-1 text-sm">
           <span className="text-slate-700 dark:text-slate-300">文件存储</span>
@@ -750,6 +811,10 @@ export function ProjectsDashboard() {
       stats_retention_days: String(project.stats_retention_days ?? DEFAULT_STATS_RETENTION_DAYS),
       event_collection_enabled: project.event_collection_enabled ?? true,
       event_retention_days: String(project.event_retention_days ?? DEFAULT_EVENT_RETENTION_DAYS),
+      event_allowlist_enabled: project.event_allowlist_enabled ?? false,
+      event_new_ids_per_ip_daily: String(
+        project.event_new_ids_per_ip_daily ?? DEFAULT_EVENT_NEW_IDS_PER_IP_DAILY,
+      ),
       storage_backend_id: project.storage_backend_id ?? "",
       mirror_github_assets: project.mirror_github_assets ?? false,
       translations: toProjectFormTranslations(project.translations),
@@ -776,6 +841,10 @@ export function ProjectsDashboard() {
       stats_retention_days: String(project.stats_retention_days ?? DEFAULT_STATS_RETENTION_DAYS),
       event_collection_enabled: project.event_collection_enabled ?? true,
       event_retention_days: String(project.event_retention_days ?? DEFAULT_EVENT_RETENTION_DAYS),
+      event_allowlist_enabled: project.event_allowlist_enabled ?? false,
+      event_new_ids_per_ip_daily: String(
+        project.event_new_ids_per_ip_daily ?? DEFAULT_EVENT_NEW_IDS_PER_IP_DAILY,
+      ),
       storage_backend_id: project.storage_backend_id ?? "",
       mirror_github_assets: project.mirror_github_assets ?? false,
       // 译文绑在原项目的语言注册上，复制到新建表单没有意义。

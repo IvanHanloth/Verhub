@@ -8,6 +8,7 @@ import { EventsController } from "./events.controller"
 import { EventsDashboardService } from "./events-dashboard.service"
 import { EventsDefinitionsService } from "./events-definitions.service"
 import { EventsIngestService } from "./events-ingest.service"
+import { EventsPurgeService } from "./events-purge.service"
 import { EventsQueryService } from "./events-query.service"
 import { EventsStatsService } from "./events-stats.service"
 
@@ -21,6 +22,7 @@ import { EventsStatsService } from "./events-stats.service"
     EventsQueryService,
     EventsDefinitionsService,
     EventsDashboardService,
+    EventsPurgeService,
   ],
   exports: [EventsIngestService, EventsStatsService],
 })

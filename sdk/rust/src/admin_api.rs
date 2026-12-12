@@ -666,6 +666,27 @@ impl AdminApi<'_> {
             .await
     }
 
+    /// 手工登记一个事件名。
+    ///
+    /// 平时用不上——定义由采集端自动发现。它是给事件名白名单（项目的
+    /// `event_allowlist_enabled`）准备的：开启后未登记的事件名会被拒收。
+    /// 已存在时服务端返回 409。
+    pub async fn create_event_definition(
+        &self,
+        input: &CreateEventDefinitionInput,
+    ) -> Result<EventDefinitionItem> {
+        let key = self.inner.require_project_key()?;
+        self.inner
+            .request(
+                Method::POST,
+                &format!("/admin/projects/{}/events/definitions", segment(&key)),
+                &[],
+                Some(input),
+                true,
+            )
+            .await
+    }
+
     /// 补充显示名与描述，或把停用的事件归档。
     ///
     /// 事件名不在可改字段里——它是客户端上报时使用的键。
@@ -936,6 +957,23 @@ impl AdminApi<'_> {
                 ),
                 &[],
                 None,
+                true,
+            )
+            .await
+    }
+
+    /// 按条件批量清除事件明细，并从小时汇总与日活里扣掉对应的量。
+    /// 用于清理被刷进来的垃圾数据。
+    ///
+    /// 默认只预览：`dry_run` 不显式设为 `Some(false)` 不会删除任何数据。
+    pub async fn purge_events(&self, input: &PurgeEventsInput) -> Result<PurgeEventsResponse> {
+        let key = self.inner.require_project_key()?;
+        self.inner
+            .request(
+                Method::POST,
+                &format!("/admin/projects/{}/events/purge", segment(&key)),
+                &[],
+                Some(input),
                 true,
             )
             .await

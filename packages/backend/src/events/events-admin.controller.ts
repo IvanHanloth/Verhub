@@ -19,7 +19,9 @@ import { nowSeconds } from "../common/utils"
 import { resolveStatsRange, type StatsRange } from "../stats/bucket-utils"
 import { EventQueryDto } from "./dsl/schema"
 import { CreateDashboardCardDto, UpdateDashboardCardDto } from "./dto/dashboard-card.dto"
+import { PurgeEventsDto } from "./dto/purge-events.dto"
 import {
+  CreateEventDefinitionDto,
   QueryEventBreakdownDto,
   QueryEventDefinitionsDto,
   QueryEventTimeseriesDto,
@@ -32,6 +34,7 @@ import { EventsAnalysisService } from "./events-analysis.service"
 import { EventsDashboardService } from "./events-dashboard.service"
 import { EventsDefinitionsService } from "./events-definitions.service"
 import { EventsIngestService } from "./events-ingest.service"
+import { EventsPurgeService } from "./events-purge.service"
 import { EventsQueryService } from "./events-query.service"
 import { EventsStatsService } from "./events-stats.service"
 
@@ -51,13 +54,15 @@ export class EventsAdminController {
     private readonly queryService: EventsQueryService,
     private readonly dashboardService: EventsDashboardService,
     private readonly ingestService: EventsIngestService,
+    private readonly purgeService: EventsPurgeService,
   ) {}
 
   /**
    * 自动发现的事件清单。
    *
-   * 没有对应的「新建事件」接口：定义由采集端在第一次收到某个事件名时自动登记。
-   * 这正是与旧 Action 模型的关键差别——上报不再需要任何前置的后台操作。
+   * 定义由采集端在第一次收到某个事件名时自动登记，上报不需要任何前置的后台
+   * 操作——这是与旧 Action 模型的关键差别。只有开了白名单的项目才需要下面的
+   * 手工登记。
    */
   @Get("definitions")
   @RequireApiScope("events:read")
@@ -67,6 +72,16 @@ export class EventsAdminController {
   ) {
     const range = this.resolveRange(query)
     return this.definitionsService.findAll(projectKey, query, range)
+  }
+
+  /** 手工登记事件名，供白名单模式使用；已存在时返回 409。 */
+  @Post("definitions")
+  @RequireApiScope("events:write")
+  async createDefinition(
+    @Param("projectKey") projectKey: string,
+    @Body() dto: CreateEventDefinitionDto,
+  ) {
+    return this.definitionsService.create(projectKey, dto)
   }
 
   @Patch("definitions/:definitionId")
@@ -274,6 +289,19 @@ export class EventsAdminController {
   ) {
     const { deleted } = await this.ingestService.deleteSubject(projectKey, distinctId)
     return { success: true, deleted }
+  }
+
+  /**
+   * 按条件批量清除事件明细，并从小时汇总与日活里扣掉对应的量。
+   *
+   * 默认是预览（dry_run），只回命中的数量。用 POST 而不是 DELETE：条件是结构化
+   * 的请求体，而带请求体的 DELETE 在不少代理上会被丢掉 body。
+   */
+  @Post("purge")
+  @HttpCode(HttpStatus.OK)
+  @RequireApiScope("events:write")
+  async purge(@Param("projectKey") projectKey: string, @Body() dto: PurgeEventsDto) {
+    return this.purgeService.purge(projectKey, dto)
   }
 
   private resolveRange(query: { start_time?: number; end_time?: number }): StatsRange {

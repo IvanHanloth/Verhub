@@ -77,6 +77,12 @@ export class StatsRetentionService {
       deleted += eventRecords.count + activeUsers.count
     }
 
+    // 新标识限额的台账只在当天有用，留两天是为了跨过零点前后的那一批。
+    const identities = await this.prisma.eventNewIdentity.deleteMany({
+      where: { dayBucket: { lt: now - 2 * DAY_SECONDS } },
+    })
+    deleted += identities.count
+
     if (deleted > 0) {
       this.logger.log(`Purged ${deleted} expired stat rows`)
     }

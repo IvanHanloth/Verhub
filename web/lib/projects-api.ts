@@ -19,6 +19,8 @@ export type ProjectItem = {
   event_collection_enabled?: boolean
   /** 事件明细的保留时长（天），独立于 stats_retention_days 且默认更短。 */
   event_retention_days?: number
+  event_allowlist_enabled?: boolean
+  event_new_ids_per_ip_daily?: number
   /** 新文件写入的存储后端 id；null 表示使用实例默认存储。 */
   storage_backend_id?: string | null
   /** GitHub Release 附件镜像开关。 */
@@ -75,6 +77,8 @@ export type ProjectMutationInput = {
   stats_retention_days?: number
   event_collection_enabled?: boolean
   event_retention_days?: number
+  event_allowlist_enabled?: boolean
+  event_new_ids_per_ip_daily?: number
   /** null 表示使用实例默认存储。 */
   storage_backend_id?: string | null
   mirror_github_assets?: boolean

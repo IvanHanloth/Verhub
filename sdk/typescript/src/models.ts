@@ -51,6 +51,10 @@ export type ProjectItem = {
   event_collection_enabled: boolean
   /** 事件明细保留天数，1..365，默认 90。 */
   event_retention_days: number
+  /** 事件名白名单。开启后只接受已登记的事件名，未登记的跳过且不再自动登记。 */
+  event_allowlist_enabled: boolean
+  /** 单个来源地址每天能带进来的新匿名标识数，0 表示不限，默认 200。 */
+  event_new_ids_per_ip_daily: number
   /** 改名后保留的旧 Project Key（别名），均可访问到本项目。新到旧排序。 */
   aliases: string[]
   /**
@@ -241,6 +245,16 @@ export type EventSubjectExport = {
 }
 
 /** 数据主体删除的结果。 */
+export type PurgeEventsResponse = {
+  dry_run: boolean
+  /** 命中的事件明细条数。 */
+  matched: number
+  /** 命中的明细涉及的匿名标识数。 */
+  distinct_ids: number
+  /** 实际删除的明细条数；预览时恒为 0。 */
+  deleted: number
+}
+
 export type EventSubjectDeleteResponse = {
   success: boolean
   /** 删除的事件明细条数。 */
@@ -834,6 +848,10 @@ export type CreateProjectInput = {
   event_collection_enabled?: boolean
   /** 事件明细保留天数，1..365，默认 90。 */
   event_retention_days?: number
+  /** 事件名白名单，默认 false。开启后只接受已登记的事件名。 */
+  event_allowlist_enabled?: boolean
+  /** 单个来源地址每天能带进来的新匿名标识数，0..100000，0 表示不限，默认 200。 */
+  event_new_ids_per_ip_daily?: number
   /**
    * 项目名称与描述的译文。传了就整体替换全部译文，空数组即清空；不传则不动。
    * 语言必须先在项目里注册（同义标签同样算命中），否则整个请求 400。
@@ -901,6 +919,31 @@ export type ListLogsOptions = PageOptions & {
 }
 
 /** 事件定义只能补充展示信息或归档——事件名是客户端上报时使用的键，不可修改。 */
+export type CreateEventDefinitionInput = {
+  /** 事件名，归一化规则同上报（小写、去首尾空白）。 */
+  name: string
+  display_name?: string
+  description?: string
+}
+
+/**
+ * 批量清除的条件。除时间段外，`distinct_ids`、`ip_prefix`、`event_name`
+ * 至少提供一项，多项取交集。
+ */
+export type PurgeEventsInput = {
+  /** 接收时间下界（Unix 秒，含）。按服务端接收时间匹配，不是事件声明的发生时间。 */
+  start_time: number
+  /** 接收时间上界（Unix 秒，含）。 */
+  end_time: number
+  /** 要清除的匿名标识，最多 500 个。 */
+  distinct_ids?: string[]
+  /** 来源地址前缀；落库的地址默认是截断过的，通常给到网段。 */
+  ip_prefix?: string
+  event_name?: string
+  /** 默认 true，只统计命中数量；显式传 false 才会删除。 */
+  dry_run?: boolean
+}
+
 export type UpdateEventDefinitionInput = {
   display_name?: string
   description?: string

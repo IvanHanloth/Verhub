@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException } from "@nestjs/common"
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common"
 import { Prisma } from "@prisma/client"
 
 import { PrismaService } from "../database/prisma.service"
@@ -6,7 +11,12 @@ import { ProjectResolverService } from "../database/project-resolver.service"
 import { nowSeconds } from "../common/utils"
 import { searchContains } from "../common/query-filters"
 import { toHourBucket, type StatsRange } from "../stats/bucket-utils"
-import type { QueryEventDefinitionsDto, UpdateEventDefinitionDto } from "./dto/query-events.dto"
+import type {
+  CreateEventDefinitionDto,
+  QueryEventDefinitionsDto,
+  UpdateEventDefinitionDto,
+} from "./dto/query-events.dto"
+import { normalizeEventName } from "./event-name"
 
 export type EventDefinitionItem = {
   event_definition_id: string
@@ -24,8 +34,9 @@ export type EventDefinitionItem = {
 /**
  * 事件定义的读写。
  *
- * 这里没有 create：定义由采集端自动发现（见 EventsIngestService.registerDefinitions）。
- * 管理端能做的只是补充显示名与描述、把停用的事件归档。删除也只删定义本身，
+ * 定义通常由采集端自动发现（见 EventsIngestService.registerDefinitions），管理端
+ * 只是补充显示名与描述、把停用的事件归档。create 是给白名单模式准备的：那时
+ * 未登记的事件名会被拒收，需要先手工登记。删除只删定义本身，
  * 明细与汇总保留——否则一次误删就抹掉了历史数据，而且下一次上报又会把定义建回来。
  */
 @Injectable()
@@ -85,6 +96,43 @@ export class EventsDefinitionsService {
         last_seen_time: row.lastSeenAt,
         range_count: counts.get(row.name) ?? 0,
       })),
+    }
+  }
+
+  /** 手工登记一个事件名；已存在时报 409，不覆盖既有的显示名与描述。 */
+  async create(projectKey: string, dto: CreateEventDefinitionDto): Promise<EventDefinitionItem> {
+    const key = await this.projectResolver.resolveCanonicalKeyOrThrow(projectKey)
+    const name = normalizeEventName(dto.name)
+    if (!name) {
+      throw new BadRequestException("name 不是合法的事件名")
+    }
+
+    try {
+      const created = await this.prisma.eventDefinition.create({
+        data: {
+          projectKey: key,
+          name,
+          displayName: dto.display_name,
+          description: dto.description,
+        },
+      })
+
+      return {
+        event_definition_id: created.id,
+        project_key: created.projectKey,
+        name: created.name,
+        display_name: created.displayName,
+        description: created.description,
+        archived: created.archived,
+        first_seen_time: created.firstSeenAt,
+        last_seen_time: created.lastSeenAt,
+        range_count: 0,
+      }
+    } catch (error: unknown) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new ConflictException("Event definition already exists")
+      }
+      throw error
     }
   }
 

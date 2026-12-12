@@ -19,6 +19,7 @@ from .models import (
     EventQuery,
     EventQueryResponse,
     EventSubjectDeleteResponse,
+    PurgeEventsResponse,
     EventTimeseriesResponse,
     FeedbackIssueRepoTemplatePreview,
     FeedbackItem,
@@ -117,6 +118,8 @@ class AdminApi:
         stats_retention_days: Any = UNSET,
         event_collection_enabled: Any = UNSET,
         event_retention_days: Any = UNSET,
+        event_allowlist_enabled: Any = UNSET,
+        event_new_ids_per_ip_daily: Any = UNSET,
         translations: Any = UNSET,
     ) -> ProjectItem:
         """
@@ -137,6 +140,8 @@ class AdminApi:
         :param stats_retention_days: 请求统计保留天数，1..365，默认 365
         :param event_collection_enabled: 事件采集总开关，默认 true
         :param event_retention_days: 事件明细保留天数，1..365，默认 90
+        :param event_allowlist_enabled: 事件名白名单，开启后只接受已登记的事件名，默认 false
+        :param event_new_ids_per_ip_daily: 单个来源地址每天的新匿名标识数，0 表示不限，默认 200
         :param translations: 项目名称与描述的译文（ProjectTranslation 列表）。传了即整体
             替换全部译文，空列表即清空；语言必须先在项目里注册，否则整个请求 400
         :return: 创建出的项目
@@ -165,6 +170,8 @@ class AdminApi:
                     "stats_retention_days": stats_retention_days,
                     "event_collection_enabled": event_collection_enabled,
                     "event_retention_days": event_retention_days,
+                    "event_allowlist_enabled": event_allowlist_enabled,
+                    "event_new_ids_per_ip_daily": event_new_ids_per_ip_daily,
                     "translations": translations,
                 }
             ),
@@ -200,6 +207,8 @@ class AdminApi:
         stats_retention_days: Any = UNSET,
         event_collection_enabled: Any = UNSET,
         event_retention_days: Any = UNSET,
+        event_allowlist_enabled: Any = UNSET,
+        event_new_ids_per_ip_daily: Any = UNSET,
         translations: Any = UNSET,
     ) -> ProjectItem:
         """
@@ -221,6 +230,8 @@ class AdminApi:
         :param stats_retention_days: 请求统计保留天数，1..365
         :param event_collection_enabled: 事件采集总开关，默认 true
         :param event_retention_days: 事件明细保留天数，1..365
+        :param event_allowlist_enabled: 事件名白名单，开启后只接受已登记的事件名
+        :param event_new_ids_per_ip_daily: 单个来源地址每天的新匿名标识数，0 表示不限
         :param translations: 项目译文。传了即整体替换全部译文，空列表即清空；不传则不动
         :return: 更新后的项目
         """
@@ -249,6 +260,8 @@ class AdminApi:
                     "stats_retention_days": stats_retention_days,
                     "event_collection_enabled": event_collection_enabled,
                     "event_retention_days": event_retention_days,
+                    "event_allowlist_enabled": event_allowlist_enabled,
+                    "event_new_ids_per_ip_daily": event_new_ids_per_ip_daily,
                     "translations": translations,
                 }
             ),
@@ -1074,6 +1087,39 @@ class AdminApi:
             auth=True,
         )
 
+    def create_event_definition(
+        self,
+        name: str,
+        *,
+        display_name: Any = UNSET,
+        description: Any = UNSET,
+    ) -> EventDefinitionItem:
+        """
+        手工登记一个事件名。
+
+        平时用不上——定义由采集端自动发现。它是给事件名白名单
+        （项目的 ``event_allowlist_enabled``）准备的：开启后未登记的事件名会被拒收。
+        已存在时服务端返回 409。
+
+        :param name: 事件名，归一化规则同上报（小写、去首尾空白）
+        :param display_name: 给管理端看的名字
+        :param description: 事件说明
+        :return: 新登记的事件定义
+        """
+        return self._http.request(
+            "POST",
+            "/admin/projects/{projectKey}/events/definitions",
+            path_params={"projectKey": self._http.require_project_key()},
+            body=compact(
+                {
+                    "name": name,
+                    "display_name": display_name,
+                    "description": description,
+                }
+            ),
+            auth=True,
+        )
+
     def update_event_definition(
         self,
         definition_id: str,
@@ -1505,6 +1551,49 @@ class AdminApi:
                 "projectKey": self._http.require_project_key(),
                 "cardId": card_id,
             },
+            auth=True,
+        )
+
+    def purge_events(
+        self,
+        start_time: int,
+        end_time: int,
+        *,
+        distinct_ids: Any = UNSET,
+        ip_prefix: Any = UNSET,
+        event_name: Any = UNSET,
+        dry_run: bool = True,
+    ) -> PurgeEventsResponse:
+        """
+        按条件批量清除事件明细，并从小时汇总与日活里扣掉对应的量。
+
+        用于清理被刷进来的垃圾数据。时间段按服务端接收时间匹配；除时间段外，
+        ``distinct_ids``、``ip_prefix``、``event_name`` 至少提供一项，多项取交集。
+
+        默认只预览：不显式传 ``dry_run=False`` 不会删除任何数据。
+
+        :param start_time: 接收时间下界（Unix 秒，含）
+        :param end_time: 接收时间上界（Unix 秒，含）
+        :param distinct_ids: 要清除的匿名标识列表，最多 500 个
+        :param ip_prefix: 来源地址前缀；落库的地址默认是截断过的，通常给到网段
+        :param event_name: 只清除这个事件
+        :param dry_run: 为 True 时只统计命中数量，不删除
+        :return: 命中与删除的数量
+        """
+        return self._http.request(
+            "POST",
+            "/admin/projects/{projectKey}/events/purge",
+            path_params={"projectKey": self._http.require_project_key()},
+            body=compact(
+                {
+                    "start_time": start_time,
+                    "end_time": end_time,
+                    "distinct_ids": distinct_ids,
+                    "ip_prefix": ip_prefix,
+                    "event_name": event_name,
+                    "dry_run": dry_run,
+                }
+            ),
             auth=True,
         )
 

@@ -59,6 +59,31 @@ export class QueryEventDefinitionsDto extends QueryRequestStatsDto {
   include_archived: boolean = false
 }
 
+/**
+ * 手工登记一个事件。
+ *
+ * 平时用不上——定义由采集端自动发现。它存在是为了白名单模式
+ * （Project.eventAllowlistEnabled）：那时未登记的事件名会被拒收，总得有个地方
+ * 先把名字登记进去。
+ */
+export class CreateEventDefinitionDto {
+  /** 事件名，归一化规则同上报（小写、去首尾空白，字符集见 event-name.ts）。 */
+  @IsString()
+  @MinLength(1)
+  @MaxLength(MAX_EVENT_NAME_LENGTH)
+  name!: string
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  display_name?: string
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  description?: string
+}
+
 export class UpdateEventDefinitionDto {
   @IsOptional()
   @IsString()

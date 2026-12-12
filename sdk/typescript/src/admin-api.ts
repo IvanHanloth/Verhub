@@ -1,6 +1,7 @@
 import { compact, type HttpClient } from "./http"
 import type {
   CreateDashboardCardInput,
+  CreateEventDefinitionInput,
   DashboardCardItem,
   DashboardCardListResponse,
   EventBreakdownOptions,
@@ -22,6 +23,8 @@ import type {
   PathsResponse,
   RetentionOptions,
   RetentionResponse,
+  PurgeEventsInput,
+  PurgeEventsResponse,
   UpdateDashboardCardInput,
   UpdateEventDefinitionInput,
   AnnouncementItem,
@@ -553,6 +556,25 @@ export class AdminApi {
   }
 
   /**
+   * 手工登记一个事件名。
+   *
+   * 平时用不上——定义由采集端自动发现。它是给事件名白名单（项目的
+   * `event_allowlist_enabled`）准备的：开启后未登记的事件名会被拒收。
+   * 已存在时服务端返回 409。
+   *
+   * @param input 事件名，以及可选的显示名与描述
+   */
+  createEventDefinition(input: CreateEventDefinitionInput): Promise<EventDefinitionItem> {
+    return this.http.request("POST", "/admin/projects/{projectKey}/events/definitions", {
+      pathParams: { projectKey: this.http.requireProjectKey() },
+      body: compact({ ...input }),
+      auth: true,
+    })
+  }
+
+  /**
+   * 补充显示名与描述，或把停用的事件归档。
+   *
    * @param definitionId 事件定义 id
    * @param input 显示名、描述或归档状态。事件名不可改——它是客户端上报时使用的键。
    */
@@ -757,6 +779,23 @@ export class AdminApi {
         auth: true,
       },
     )
+  }
+
+  /**
+   * 按条件批量清除事件明细，并从小时汇总与日活里扣掉对应的量。
+   * 用于清理被刷进来的垃圾数据。
+   *
+   * 默认只预览：不显式传 `dry_run: false` 不会删除任何数据。
+   *
+   * @param input 接收时间段，加上标识、来源地址前缀、事件名中的至少一项
+   * @returns 命中与删除的数量
+   */
+  purgeEvents(input: PurgeEventsInput): Promise<PurgeEventsResponse> {
+    return this.http.request("POST", "/admin/projects/{projectKey}/events/purge", {
+      pathParams: { projectKey: this.http.requireProjectKey() },
+      body: compact({ ...input }),
+      auth: true,
+    })
   }
 
   // ---- GitHub Webhook ----

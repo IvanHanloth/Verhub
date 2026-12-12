@@ -10,6 +10,8 @@ import { UNKNOWN_REGION } from "../stats/request-stats.service"
 import type { ClientOrigin } from "../geo/client-origin.service"
 import { clampOccurredAt, correctClockSkew } from "./event-config"
 import { normalizeEventName } from "./event-name"
+import { sanitizeEventProperties } from "./event-properties"
+import { hashSource } from "./event-source"
 import { applyEventIpStorage, resolveEventIpStorage } from "./ip-anonymize"
 import type { IngestEventsDto } from "./dto/ingest-events.dto"
 
@@ -61,7 +63,11 @@ export class EventsIngestService {
 
     const project = await this.prisma.project.findUnique({
       where: { projectKey: normalizedProjectKey },
-      select: { eventCollectionEnabled: true },
+      select: {
+        eventCollectionEnabled: true,
+        eventAllowlistEnabled: true,
+        eventNewIdsPerIpDaily: true,
+      },
     })
     if (!project) {
       throw new NotFoundException("Project not found")
@@ -83,12 +89,28 @@ export class EventsIngestService {
       tzOffset: tzOffsetColumn(clock),
     }
 
-    const prepared = dto.events.flatMap((item) => {
+    const normalized = dto.events.flatMap((item) => {
       const name = normalizeEventName(item.name)
       return name ? [{ ...item, name }] : []
     })
 
+    const prepared = project.eventAllowlistEnabled
+      ? await this.keepRegistered(normalizedProjectKey, normalized)
+      : normalized
+
     if (!prepared.length) {
+      return { accepted: 0, skipped: dto.events.length, suppressed: false }
+    }
+
+    // 限额放在白名单之后：一批全是未登记事件的请求不该消耗来源的新标识额度。
+    const admitted = await this.admitIdentity(
+      normalizedProjectKey,
+      dto.distinct_id,
+      origin.ip,
+      project.eventNewIdsPerIpDaily,
+      receivedAt,
+    )
+    if (!admitted) {
       return { accepted: 0, skipped: dto.events.length, suppressed: false }
     }
 
@@ -105,7 +127,7 @@ export class EventsIngestService {
         receivedAt,
       ),
       receivedAt,
-      properties: (item.properties ?? undefined) as Prisma.InputJsonValue | undefined,
+      properties: sanitizeEventProperties(item.properties) as Prisma.InputJsonValue | undefined,
       // 地理定位在 ClientOriginService 里已经用完整地址解析完了，这里只决定存什么。
       ip: applyEventIpStorage(origin.ip, storage),
       userAgent: origin.userAgent,
@@ -211,6 +233,85 @@ export class EventsIngestService {
 
   getStatus(): { module: string; implemented: boolean } {
     return { module: "events", implemented: true }
+  }
+
+  /**
+   * 白名单模式下只留已登记的事件名。
+   *
+   * 归档的定义也算已登记：归档只是把事件从选择器里收起来，不是拒收。要彻底
+   * 拒收某个事件就删掉它的定义。
+   */
+  private async keepRegistered<T extends { name: string }>(
+    projectKey: string,
+    items: T[],
+  ): Promise<T[]> {
+    if (!items.length) {
+      return items
+    }
+
+    const known = await this.prisma.eventDefinition.findMany({
+      where: { projectKey, name: { in: [...new Set(items.map((item) => item.name))] } },
+      select: { name: true },
+    })
+    const names = new Set(known.map((definition) => definition.name))
+    return items.filter((item) => names.has(item.name))
+  }
+
+  /**
+   * 新标识限额：同一个来源地址一天内只能带进来有限个从未出现过的 distinct_id。
+   *
+   * 上报端点不验身份，distinct_id 由客户端随便填，不设这道限额的话一个地址每分钟
+   * 就能造出几百个「新用户」。已经出现过的标识不受影响——限的是「新」，不是「多」。
+   *
+   * 并发下可能略微超发（两个请求同时读到同一个计数），这是可以接受的：目的是把
+   * 伪造的量级压下去，不是做精确计费。解析不出来源地址时不限，宁可放过也不误伤。
+   */
+  private async admitIdentity(
+    projectKey: string,
+    distinctId: string,
+    ip: string | null,
+    limit: number,
+    now: number,
+  ): Promise<boolean> {
+    if (!ip || !Number.isFinite(limit) || limit <= 0) {
+      return true
+    }
+
+    const seen = await this.prisma.eventActiveUser.findFirst({
+      where: { projectKey, distinctId },
+      select: { id: true },
+    })
+    if (seen) {
+      return true
+    }
+
+    const dayBucket = toDayBucket(now)
+    const ipHash = hashSource(projectKey, dayBucket, ip)
+
+    // 日活行是异步写的，同一个新标识的第二批可能先于它到达；今天已经放行过的
+    // 标识不重复占额度。
+    const [already, used] = await Promise.all([
+      this.prisma.eventNewIdentity.findFirst({
+        where: { projectKey, dayBucket, ipHash, distinctId },
+        select: { id: true },
+      }),
+      this.prisma.eventNewIdentity.count({ where: { projectKey, dayBucket, ipHash } }),
+    ])
+    if (already) {
+      return true
+    }
+    if (used >= limit) {
+      this.logger.warn(
+        `New identity quota reached for ${projectKey} (${used}/${limit}); batch dropped`,
+      )
+      return false
+    }
+
+    await this.prisma.eventNewIdentity.createMany({
+      data: [{ projectKey, dayBucket, ipHash, distinctId }],
+      skipDuplicates: true,
+    })
+    return true
   }
 
   /** 部分重复时回读真正落库的那批，作为汇总的依据。 */

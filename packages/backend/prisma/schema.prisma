@@ -114,6 +114,12 @@ model Project {
   /// 事件明细的保留期，独立于 statsRetentionDays 且默认更短。
   /// 明细带 distinctId，是可关联到个人的高频数据，不该与纯计数用同一窗口。
   eventRetentionDays                 Int                       @default(90)
+  /// 开启后只接受已登记（存在 EventDefinition）的事件名，未登记的直接跳过、也不自动登记。
+  /// 上报端点是公开的，不开的话任何人都能往事件清单里塞名字。
+  eventAllowlistEnabled              Boolean                   @default(false)
+  /// 单个来源地址每天能带进来的新匿名标识数，0 表示不限。
+  /// 挡的是换着 distinct_id 刷用户数；已经出现过的标识不受影响。
+  eventNewIdsPerIpDaily              Int                       @default(200)
   /// 本项目新文件写入的存储后端；为空时使用实例默认存储。
   storageBackendId                   String?
   /// 开启后 GitHub Release webhook 同步的附件会镜像到文件存储，并把下载链接替换为分发直链。
@@ -128,6 +134,7 @@ model Project {
   eventRecords                       EventRecord[]
   eventStats                         EventStat[]
   eventActiveUsers                   EventActiveUser[]
+  eventNewIdentities                 EventNewIdentity[]
   eventDashboardCards                EventDashboardCard[]
   requestStats                       ApiRequestStat[]
   clientVersionStats                 ClientVersionStat[]
@@ -640,6 +647,24 @@ model EventActiveUser {
   @@unique([projectKey, dayBucket, distinctId])
   @@index([projectKey, dayBucket])
   @@index([projectKey, distinctId])
+}
+
+/// 当天每个来源地址带进来的新匿名标识，用于限额（Project.eventNewIdsPerIpDaily）。
+///
+/// 地址只存带项目与日期盐的哈希：同一个地址隔天的哈希不同，无法跨天关联。
+/// 行由保留期任务在两天后清掉。
+model EventNewIdentity {
+  id         String @id @default(cuid())
+  projectKey String
+  /// Unix seconds truncated to the start of the day (UTC).
+  dayBucket  Int
+  ipHash     String
+  distinctId String
+
+  project Project @relation(fields: [projectKey], references: [projectKey], onDelete: Cascade)
+
+  @@unique([projectKey, dayBucket, ipHash, distinctId])
+  @@index([dayBucket])
 }
 
 /// 看板卡片，保存一份指标 DSL 查询定义。

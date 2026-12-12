@@ -56,6 +56,10 @@ class _ProjectItemBase(TypedDict):
     event_collection_enabled: bool
     #: 事件明细保留天数，默认 90。
     event_retention_days: int
+    #: 事件名白名单。开启后只接受已登记的事件名，未登记的跳过且不再自动登记。
+    event_allowlist_enabled: bool
+    #: 单个来源地址每天能带进来的新匿名标识数，0 表示不限，默认 200。
+    event_new_ids_per_ip_daily: int
     # 改名后保留的旧 Project Key（别名），均可访问到本项目。新到旧排序。
     aliases: List[str]
     #: 本次返回的 name / description 实际来自哪个语言的译文；None 表示项目自身的值
@@ -197,7 +201,7 @@ class LogItem(TypedDict):
 
 
 class EventDefinitionItem(TypedDict):
-    """事件定义。由采集端自动发现，没有对应的创建接口。"""
+    """事件定义。通常由采集端自动发现；开了事件名白名单的项目需要先手工登记。"""
 
     event_definition_id: str
     project_key: str
@@ -696,6 +700,16 @@ class DashboardCardItem(TypedDict):
 class DashboardCardListResponse(TypedDict):
     total: int
     data: List[DashboardCardItem]
+
+
+class PurgeEventsResponse(TypedDict):
+    dry_run: bool
+    #: 命中的事件明细条数。
+    matched: int
+    #: 命中的明细涉及的匿名标识数。
+    distinct_ids: int
+    #: 实际删除的明细条数；预览时恒为 0。
+    deleted: int
 
 
 class EventSubjectDeleteResponse(TypedDict):

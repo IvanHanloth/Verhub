@@ -136,6 +136,14 @@ pub struct ProjectItem {
     pub event_collection_enabled: bool,
     /// 事件明细保留天数，默认 90。
     pub event_retention_days: i32,
+    /// 事件名白名单。开启后只接受已登记的事件名，未登记的跳过且不再自动登记。
+    /// 旧版服务端不返回此字段，按未开启处理。
+    #[serde(default)]
+    pub event_allowlist_enabled: bool,
+    /// 单个来源地址每天能带进来的新匿名标识数，0 表示不限，默认 200。
+    /// 旧版服务端不返回此字段，按不限处理。
+    #[serde(default)]
+    pub event_new_ids_per_ip_daily: i32,
     /// 改名后保留的旧 Project Key（别名），均可访问到本项目。新到旧排序。
     #[serde(default)]
     pub aliases: Vec<String>,
@@ -322,6 +330,17 @@ pub struct EventSubjectExport {
     pub distinct_id: String,
     pub total: i64,
     pub data: Vec<EventSubjectRecord>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PurgeEventsResponse {
+    pub dry_run: bool,
+    /// 命中的事件明细条数。
+    pub matched: i64,
+    /// 命中的明细涉及的匿名标识数。
+    pub distinct_ids: i64,
+    /// 实际删除的明细条数；预览时恒为 0。
+    pub deleted: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -988,6 +1007,12 @@ pub struct CreateProjectInput {
     /// 事件明细保留天数，1..365，默认 90。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_retention_days: Option<u32>,
+    /// 事件名白名单，默认 false。开启后只接受已登记的事件名。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_allowlist_enabled: Option<bool>,
+    /// 单个来源地址每天能带进来的新匿名标识数，0..=100000，0 表示不限，默认 200。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_new_ids_per_ip_daily: Option<u32>,
     /// 项目名称与描述的译文。传了就整体替换全部译文，空数组即清空；不传则不动。
     /// 语言必须先在项目里注册（同义标签同样算命中），否则整个请求 400。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1029,6 +1054,12 @@ pub struct UpdateProjectInput {
     /// 事件明细保留天数，1..365，默认 90。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_retention_days: Option<u32>,
+    /// 事件名白名单，默认 false。开启后只接受已登记的事件名。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_allowlist_enabled: Option<bool>,
+    /// 单个来源地址每天能带进来的新匿名标识数，0..=100000，0 表示不限，默认 200。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_new_ids_per_ip_daily: Option<u32>,
     /// 传了即整体替换全部译文，空数组即清空；不传则保持原样。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translations: Option<Vec<ProjectTranslation>>,
@@ -1249,6 +1280,37 @@ pub struct ListEventDefinitionsOptions {
     pub search: Option<String>,
     /// 默认不含已归档的事件。
     pub include_archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CreateEventDefinitionInput {
+    /// 事件名，归一化规则同上报（小写、去首尾空白）。
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// 批量清除的条件。除时间段外，`distinct_ids`、`ip_prefix`、`event_name`
+/// 至少提供一项，多项取交集。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PurgeEventsInput {
+    /// 接收时间下界（Unix 秒，含）。按服务端接收时间匹配，不是事件声明的发生时间。
+    pub start_time: i64,
+    /// 接收时间上界（Unix 秒，含）。
+    pub end_time: i64,
+    /// 要清除的匿名标识，最多 500 个。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distinct_ids: Option<Vec<String>>,
+    /// 来源地址前缀；落库的地址默认是截断过的，通常给到网段。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip_prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_name: Option<String>,
+    /// 省略时服务端按 true 处理，只统计命中数量；显式传 `Some(false)` 才会删除。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dry_run: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

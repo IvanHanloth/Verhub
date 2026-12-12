@@ -56,6 +56,10 @@ type ProjectItem = {
   event_collection_enabled: boolean
   /// 事件明细的保留期，独立于 stats_retention_days 且默认更短。
   event_retention_days: number
+  /// 开启后只接受已登记的事件名。
+  event_allowlist_enabled: boolean
+  /// 单个来源地址每天能带进来的新匿名标识数，0 表示不限。
+  event_new_ids_per_ip_daily: number
   /// 新文件写入的存储后端 id；null 表示使用实例默认存储。
   storage_backend_id: string | null
   /// GitHub Release 附件镜像开关。
@@ -212,6 +216,8 @@ export class ProjectsService {
           statsRetentionDays: dto.stats_retention_days,
           eventCollectionEnabled: dto.event_collection_enabled,
           eventRetentionDays: dto.event_retention_days,
+          eventAllowlistEnabled: dto.event_allowlist_enabled,
+          eventNewIdsPerIpDaily: dto.event_new_ids_per_ip_daily,
           storageBackendId: await this.resolveStorageBackendId(dto.storage_backend_id),
           mirrorGithubAssets: dto.mirror_github_assets,
         },
@@ -274,6 +280,8 @@ export class ProjectsService {
       statsRetentionDays: dto.stats_retention_days,
       eventCollectionEnabled: dto.event_collection_enabled,
       eventRetentionDays: dto.event_retention_days,
+      eventAllowlistEnabled: dto.event_allowlist_enabled,
+      eventNewIdsPerIpDaily: dto.event_new_ids_per_ip_daily,
       mirrorGithubAssets: dto.mirror_github_assets,
       updatedAt: nowSeconds(),
     }
@@ -731,6 +739,8 @@ export class ProjectsService {
       statsRetentionDays: number
       eventCollectionEnabled: boolean
       eventRetentionDays: number
+      eventAllowlistEnabled: boolean
+      eventNewIdsPerIpDaily: number
       storageBackendId: string | null
       mirrorGithubAssets: boolean
       aliases?: { alias: string }[]
@@ -767,6 +777,8 @@ export class ProjectsService {
       stats_retention_days: project.statsRetentionDays,
       event_collection_enabled: project.eventCollectionEnabled,
       event_retention_days: project.eventRetentionDays,
+      event_allowlist_enabled: project.eventAllowlistEnabled,
+      event_new_ids_per_ip_daily: project.eventNewIdsPerIpDaily,
       storage_backend_id: project.storageBackendId,
       mirror_github_assets: project.mirrorGithubAssets,
       aliases: project.aliases?.map((item) => item.alias) ?? [],

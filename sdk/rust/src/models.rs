@@ -114,6 +114,35 @@ pub struct VersionDownloadLink {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// `"file"`：地址就是安装包本身；`"page"`：下载页或第三方分发渠道，只能交给
+    /// 浏览器打开；缺省表示发布方没有声明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// 文件的 SHA-256，小写十六进制。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// 文件字节数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// 发布方对文件的签名，由客户端内置的公钥校验。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+}
+
+impl VersionDownloadLink {
+    /// 这条链接是否声明为下载页（没有可下载校验的文件）。
+    pub fn is_page(&self) -> bool {
+        self.kind.as_deref() == Some("page")
+    }
+
+    /// 校验一段已下载的字节是否就是这条链接声明的文件。
+    ///
+    /// 链接没有声明 `sha256` 时返回 `None`——无从校验，由调用方决定是否接受。
+    pub fn matches_sha256(&self, actual_sha256_hex: &str) -> Option<bool> {
+        self.sha256
+            .as_deref()
+            .map(|expected| expected.eq_ignore_ascii_case(actual_sha256_hex.trim()))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

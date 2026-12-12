@@ -26,10 +26,22 @@ export type DeleteSuccessResponse = {
   success: boolean
 }
 
+/**
+ * 版本的下载链接。校验信息全部可选：链接可能是下载页或第三方分发渠道
+ * （`kind: "page"`），那种链接没有可校验的文件。
+ */
 export type VersionDownloadLink = {
   url: string
   name?: string
   platform?: string
+  /** `file`：地址就是安装包本身；`page`：只能交给浏览器打开；缺省表示未声明。 */
+  kind?: "file" | "page"
+  /** 文件的 SHA-256，小写十六进制。 */
+  sha256?: string
+  /** 文件字节数。 */
+  size?: number
+  /** 发布方对文件的签名，由客户端内置的公钥校验。 */
+  signature?: string
 }
 
 export type ProjectItem = {

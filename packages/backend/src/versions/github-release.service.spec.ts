@@ -88,7 +88,11 @@ describe("GithubReleaseService", () => {
           comparableVersion: "1.1.0",
           downloadUrl: "https://downloads.example.com/verhub-1.1.0.zip",
           downloadLinks: [
-            { url: "https://downloads.example.com/verhub-1.1.0.zip", name: "app.zip" },
+            {
+              url: "https://downloads.example.com/verhub-1.1.0.zip",
+              name: "app.zip",
+              kind: "file",
+            },
           ],
         }),
       }),

@@ -9,6 +9,7 @@ import { AuthService } from "./auth.service"
 import { AdminOrApiKeyGuard } from "./guards/admin-or-api-key.guard"
 import { ApiKeyGuard } from "./guards/api-key.guard"
 import { JwtAdminGuard } from "./guards/jwt-admin.guard"
+import { LoginAttemptLimiter } from "./login-attempt-limiter"
 import { parseExpiresInToSeconds } from "./utils/jwt-expiration"
 
 @Module({
@@ -18,7 +19,9 @@ import { parseExpiresInToSeconds } from "./utils/jwt-expiration"
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
-        secret: configService.get<string>("JWT_SECRET") ?? "replace-with-a-strong-secret",
+        // 不给后备值：没配 JWT_SECRET 时签发与校验都应当失败，而不是落到一个
+        // 写在源码里、人人都知道的密钥上。
+        secret: configService.get<string>("JWT_SECRET"),
         signOptions: {
           expiresIn: parseExpiresInToSeconds(configService.get<string>("JWT_EXPIRES_IN")),
         },
@@ -30,6 +33,7 @@ import { parseExpiresInToSeconds } from "./utils/jwt-expiration"
     AuthService,
     ApiKeyManagementService,
     AdminBootstrapService,
+    LoginAttemptLimiter,
     JwtAdminGuard,
     ApiKeyGuard,
     AdminOrApiKeyGuard,

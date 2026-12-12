@@ -7,7 +7,7 @@ export class ChangePasswordDto {
   current_password!: string
 
   @IsString()
-  @MinLength(6)
+  @MinLength(8)
   @MaxLength(128)
   new_password!: string
 }

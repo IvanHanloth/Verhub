@@ -144,7 +144,7 @@ describe("GithubWebhookService", () => {
       "1.4.0",
       expect.objectContaining({
         download_url: mirrored,
-        download_links: [{ url: mirrored, name: "verhub-win.zip" }],
+        download_links: [{ url: mirrored, name: "verhub-win.zip", kind: "file" }],
       }),
     )
   })

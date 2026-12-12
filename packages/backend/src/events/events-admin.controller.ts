@@ -87,17 +87,21 @@ export class EventsAdminController {
   @Patch("definitions/:definitionId")
   @RequireApiScope("events:write")
   async updateDefinition(
+    @Param("projectKey") projectKey: string,
     @Param("definitionId") definitionId: string,
     @Body() dto: UpdateEventDefinitionDto,
   ) {
-    return this.definitionsService.update(definitionId, dto)
+    return this.definitionsService.update(projectKey, definitionId, dto)
   }
 
   /** 只删定义本身，明细与汇总保留；下一次上报会把定义重新建回来。 */
   @Delete("definitions/:definitionId")
   @RequireApiScope("events:write")
-  async removeDefinition(@Param("definitionId") definitionId: string) {
-    await this.definitionsService.remove(definitionId)
+  async removeDefinition(
+    @Param("projectKey") projectKey: string,
+    @Param("definitionId") definitionId: string,
+  ) {
+    await this.definitionsService.remove(projectKey, definitionId)
     return { success: true }
   }
 
@@ -264,14 +268,18 @@ export class EventsAdminController {
 
   @Patch("dashboards/cards/:cardId")
   @RequireApiScope("events:write")
-  async updateCard(@Param("cardId") cardId: string, @Body() dto: UpdateDashboardCardDto) {
-    return this.dashboardService.update(cardId, dto)
+  async updateCard(
+    @Param("projectKey") projectKey: string,
+    @Param("cardId") cardId: string,
+    @Body() dto: UpdateDashboardCardDto,
+  ) {
+    return this.dashboardService.update(projectKey, cardId, dto)
   }
 
   @Delete("dashboards/cards/:cardId")
   @RequireApiScope("events:write")
-  async removeCard(@Param("cardId") cardId: string) {
-    await this.dashboardService.remove(cardId)
+  async removeCard(@Param("projectKey") projectKey: string, @Param("cardId") cardId: string) {
+    await this.dashboardService.remove(projectKey, cardId)
     return { success: true }
   }
 

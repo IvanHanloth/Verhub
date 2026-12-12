@@ -5,6 +5,13 @@ export type VersionDownloadLink = {
   url: string
   name?: string
   platform?: string
+  /** file：地址就是安装包；page：下载页或第三方分发渠道，不带校验信息。 */
+  kind?: "file" | "page"
+  /** 文件的 SHA-256；指向文件库的链接由服务端自动填写。 */
+  sha256?: string
+  size?: number
+  /** 发布方对文件的签名，原样下发给客户端校验。 */
+  signature?: string
 }
 
 /** 一份版本译文，留空的字段回落版本自身的值。没有 is_hidden：版本是分发对象。 */

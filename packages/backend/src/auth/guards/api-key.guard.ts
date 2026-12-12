@@ -8,13 +8,12 @@ import {
 import { Reflector } from "@nestjs/core"
 
 import { ApiKeyManagementService } from "../api-key-management.service"
-import { API_SCOPE_KEY } from "./api-scope.decorator"
+import { API_KEY_PROJECT_KEY, API_SCOPE_KEY, type ApiKeyProjectSource } from "./api-scope.decorator"
 import { extractApiKey } from "./credential"
 
 type RequestLike = {
   headers: Record<string, string | string[] | undefined>
   params?: Record<string, unknown>
-  query?: Record<string, unknown>
   body?: Record<string, unknown>
 }
 
@@ -58,20 +57,28 @@ export class ApiKeyGuard implements CanActivate {
       throw new UnauthorizedException("API key is not accepted on this endpoint")
     }
 
+    // 项目只取自路径参数，或接口用 @ApiKeyProject 显式声明的来源。查询串与
+    // 未声明的请求体字段一律不看：调用方可以随手附加它们，而处理函数并不使用，
+    // 那样限定项目的 Key 报一个自己有权的项目就能操作别的项目。
     const projectId =
-      pickString(request.params?.projectId) ??
-      pickString(request.params?.project_id) ??
-      pickString(request.query?.projectId) ??
-      pickString(request.query?.project_id) ??
-      pickString(request.body?.projectId) ??
-      pickString(request.body?.project_id)
-    const projectKey =
-      pickString(request.params?.projectKey) ??
-      pickString(request.params?.project_key) ??
-      pickString(request.query?.projectKey) ??
-      pickString(request.query?.project_key) ??
-      pickString(request.body?.projectKey) ??
-      pickString(request.body?.project_key)
+      pickString(request.params?.projectId) ?? pickString(request.params?.project_id)
+    let projectKey =
+      pickString(request.params?.projectKey) ?? pickString(request.params?.project_key)
+
+    if (!projectId && !projectKey) {
+      const source = this.reflector.getAllAndOverride<ApiKeyProjectSource | undefined>(
+        API_KEY_PROJECT_KEY,
+        [context.getHandler(), context.getClass()],
+      )
+      if (source && "body" in source) {
+        projectKey = pickString(request.body?.[source.body])
+      } else if (source) {
+        const recordId = pickString(request.params?.[source.param])
+        projectKey = recordId
+          ? await this.apiKeyManagementService.resolveRecordProject(source.record, recordId)
+          : undefined
+      }
+    }
 
     const valid = await this.apiKeyManagementService.validateApiKey(apiKey, requiredScope, {
       projectId,

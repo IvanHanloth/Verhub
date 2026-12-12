@@ -9,6 +9,12 @@
 import { Platform, Prisma } from "@prisma/client"
 
 import { fromPlatform, fromPlatforms, type PlatformValue } from "../common/platform"
+import {
+  compactLink,
+  pickIntegrity,
+  sha256FromGithubDigest,
+  type DownloadLink,
+} from "./download-link"
 import type { VersionItem, VersionRecord } from "./types"
 
 /**
@@ -108,14 +114,12 @@ export function toPlatforms(
 
 // ── Download link helpers ──
 
-export function parseDownloadLinks(
-  value: Prisma.JsonValue | null,
-): Array<{ url: string; name?: string; platform?: string }> {
+export function parseDownloadLinks(value: Prisma.JsonValue | null): DownloadLink[] {
   if (!Array.isArray(value)) {
     return []
   }
 
-  const result: Array<{ url: string; name?: string; platform?: string }> = []
+  const result: DownloadLink[] = []
   for (const item of value) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       continue
@@ -127,25 +131,29 @@ export function parseDownloadLinks(
       continue
     }
 
-    result.push({
-      url: rawUrl,
-      name: typeof jsonObject.name === "string" ? jsonObject.name : undefined,
-      platform: typeof jsonObject.platform === "string" ? jsonObject.platform : undefined,
-    })
+    result.push(
+      compactLink({
+        url: rawUrl,
+        name: typeof jsonObject.name === "string" ? jsonObject.name : undefined,
+        platform: typeof jsonObject.platform === "string" ? jsonObject.platform : undefined,
+        ...pickIntegrity(jsonObject),
+      }),
+    )
   }
 
   return result
 }
 
-export function normalizeDownloadLinks(
-  links: Array<{ url: string; name?: string; platform?: string }>,
-): Array<{ url: string; name?: string; platform?: string }> {
+export function normalizeDownloadLinks(links: DownloadLink[]): DownloadLink[] {
   return links
-    .map((item) => ({
-      url: item.url.trim(),
-      name: item.name?.trim() || undefined,
-      platform: item.platform?.trim() || undefined,
-    }))
+    .map((item) =>
+      compactLink({
+        url: item.url.trim(),
+        name: item.name?.trim() || undefined,
+        platform: item.platform?.trim() || undefined,
+        ...pickIntegrity(item),
+      }),
+    )
     .filter((item) => item.url.length > 0)
 }
 
@@ -158,12 +166,12 @@ export function normalizeDownloadLinks(
  */
 export function resolveDownloadData(
   downloadUrl: string | null | undefined,
-  downloadLinks: Array<{ url: string; name?: string; platform?: string }> | undefined,
+  downloadLinks: DownloadLink[] | undefined,
   currentDownloadUrl?: string | null,
-  currentDownloadLinks?: Array<{ url: string; name?: string; platform?: string }>,
+  currentDownloadLinks?: DownloadLink[],
 ): {
   downloadUrl: string | null | undefined
-  downloadLinks: Array<{ url: string; name?: string; platform?: string }> | undefined
+  downloadLinks: DownloadLink[] | undefined
 } {
   if (downloadLinks !== undefined) {
     const normalized = normalizeDownloadLinks(downloadLinks)
@@ -198,17 +206,32 @@ export function normalizeVersionTag(tag: string): string {
 
 /** Convert GitHub release assets to our download link format. */
 export function toGithubReleaseDownloadLinks(
-  assets: Array<{ name?: string; browser_download_url?: string }> | undefined,
+  assets:
+    | Array<{ name?: string; browser_download_url?: string; digest?: string; size?: number }>
+    | undefined,
 ): Array<{ url: string; name?: string }> {
   return (assets ?? [])
     .filter(
-      (asset): asset is { name?: string; browser_download_url: string } =>
-        typeof asset.browser_download_url === "string" && asset.browser_download_url.length > 0,
+      (
+        asset,
+      ): asset is {
+        name?: string
+        browser_download_url: string
+        digest?: string
+        size?: number
+      } => typeof asset.browser_download_url === "string" && asset.browser_download_url.length > 0,
     )
-    .map((asset) => ({
-      url: asset.browser_download_url,
-      name: asset.name?.trim() || undefined,
-    }))
+    .map((asset) => {
+      // GitHub 在附件上给出 `digest`（sha256）与 `size`，有就直接带上：
+      // 这是不需要发布方做任何事就能拿到的校验信息。
+      const sha256 = sha256FromGithubDigest(asset.digest)
+      return compactLink({
+        url: asset.browser_download_url,
+        name: asset.name?.trim() || undefined,
+        ...pickIntegrity({ sha256, size: sha256 ? asset.size : undefined }),
+        kind: "file",
+      })
+    })
 }
 
 // Re-export for backward compatibility with existing imports.

@@ -13,7 +13,7 @@ export class UpdateAdminProfileDto {
 
   @IsOptional()
   @IsString()
-  @MinLength(6)
+  @MinLength(8)
   @MaxLength(128)
   new_password?: string
 }

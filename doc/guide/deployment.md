@@ -184,6 +184,11 @@ VERHUB_DEDUP_WINDOW_SECONDS=60
 # 真实客户端 IP 计数；调大可放宽，过大则失去防洪泛意义。
 VERHUB_PUBLIC_RATE_LIMIT=300
 
+# 管理员登录的失败锁定。同一来源（IPv4 单地址 / IPv6 的 /64）在窗口内输错达到上限后，
+# 整段窗口内直接返回 429，连密码都不再比对。计数在内存里，重启清零。
+VERHUB_LOGIN_MAX_FAILURES=10
+VERHUB_LOGIN_LOCK_SECONDS=900
+
 # 单次事件上报的条数上限。SDK 默认攒 20 条一批，这里给的是服务端的硬上限。
 VERHUB_EVENT_BATCH_MAX=50
 

@@ -7,6 +7,8 @@
  * AdminBootstrapService.
  */
 
+import { randomBytes } from "node:crypto"
+
 import { Injectable, UnauthorizedException } from "@nestjs/common"
 import { ConfigService } from "@nestjs/config"
 import { JwtService } from "@nestjs/jwt"
@@ -36,6 +38,9 @@ type AdminContext = {
   username: string
   role: "ADMIN"
 }
+
+/** 用户名不存在时拿来比对的哈希（cost 与真实密码一致），只为消耗相同的时间。 */
+const UNKNOWN_USER_HASH = bcrypt.hashSync(randomBytes(16).toString("hex"), 10)
 
 @Injectable()
 export class AuthService {
@@ -169,6 +174,8 @@ export class AuthService {
       },
     })
     if (!user) {
+      // 用户名不存在也做一次等价的比对，免得响应时间泄露用户名是否存在。
+      await bcrypt.compare(password, UNKNOWN_USER_HASH)
       return null
     }
 

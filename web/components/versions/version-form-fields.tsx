@@ -240,7 +240,7 @@ export function VersionFormFields({
         </div>
         <textarea
           id="version-download-links"
-          placeholder='例如：[{"url":"https://example.com/app.zip","name":"Windows 包","platform":"windows"}]'
+          placeholder='例如：[{"url":"https://example.com/app.zip","name":"Windows 包","platform":"windows","kind":"file","sha256":"…"},{"url":"https://example.com/download","name":"官网下载页","kind":"page"}]'
           value={form.download_links_json}
           onChange={(event) =>
             setForm((prev) => ({ ...prev, download_links_json: event.target.value }))

@@ -47,8 +47,9 @@ describe("download links", () => {
           url: "https://cdn.example.com/f/app/abc/App%20Setup.msi",
           name: "Windows",
           platform: "windows",
+          kind: "file",
         },
-        { url: "https://example.com/other.zip", name: undefined, platform: undefined },
+        { url: "https://example.com/other.zip" },
       ],
     })
   })

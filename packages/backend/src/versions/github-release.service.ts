@@ -30,7 +30,12 @@ type GithubReleasePayload = {
   published_at?: string
   html_url?: string
   zipball_url?: string
-  assets?: Array<{ name?: string; browser_download_url?: string }>
+  assets?: Array<{
+    name?: string
+    browser_download_url?: string
+    digest?: string
+    size?: number
+  }>
 }
 
 @Injectable()

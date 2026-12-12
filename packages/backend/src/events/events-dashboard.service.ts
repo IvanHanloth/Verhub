@@ -64,9 +64,15 @@ export class EventsDashboardService {
     return this.toItem(created)
   }
 
-  async update(cardId: string, dto: UpdateDashboardCardDto): Promise<DashboardCardItem> {
+  /** 卡片必须属于路径里的项目：否则拿着别的项目的 ID 就能跨项目改动。 */
+  async update(
+    projectKey: string,
+    cardId: string,
+    dto: UpdateDashboardCardDto,
+  ): Promise<DashboardCardItem> {
+    const key = await this.projectResolver.resolveCanonicalKeyOrThrow(projectKey)
     const existing = await this.prisma.eventDashboardCard.findUnique({ where: { id: cardId } })
-    if (!existing) {
+    if (!existing || existing.projectKey !== key) {
       throw new NotFoundException("Dashboard card not found")
     }
     if (dto.query !== undefined) {
@@ -88,12 +94,13 @@ export class EventsDashboardService {
     return this.toItem(updated)
   }
 
-  async remove(cardId: string): Promise<void> {
+  async remove(projectKey: string, cardId: string): Promise<void> {
+    const key = await this.projectResolver.resolveCanonicalKeyOrThrow(projectKey)
     const existing = await this.prisma.eventDashboardCard.findUnique({
       where: { id: cardId },
-      select: { id: true },
+      select: { id: true, projectKey: true },
     })
-    if (!existing) {
+    if (!existing || existing.projectKey !== key) {
       throw new NotFoundException("Dashboard card not found")
     }
     await this.prisma.eventDashboardCard.delete({ where: { id: cardId } })

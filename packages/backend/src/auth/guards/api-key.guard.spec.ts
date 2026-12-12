@@ -1,6 +1,7 @@
 import { ExecutionContext, UnauthorizedException } from "@nestjs/common"
 
 import { ApiKeyGuard } from "./api-key.guard"
+import { API_KEY_PROJECT_KEY, API_SCOPE_KEY, type ApiKeyProjectSource } from "./api-scope.decorator"
 
 function createMockExecutionContext(
   headers: Record<string, string | undefined>,
@@ -22,9 +23,20 @@ describe("ApiKeyGuard", () => {
     getAllAndOverride: jest.fn(),
   }
 
+  /** 让 reflector 按元数据键分别返回权限范围与项目来源声明。 */
+  function declare(scope: string | undefined, source?: ApiKeyProjectSource): void {
+    reflector.getAllAndOverride.mockImplementation((key: string) =>
+      key === API_SCOPE_KEY ? scope : key === API_KEY_PROJECT_KEY ? source : undefined,
+    )
+  }
+
+  beforeEach(() => {
+    reflector.getAllAndOverride.mockReset()
+  })
+
   it("rejects requests without x-api-key header", async () => {
     const apiKeyService = { validateApiKey: jest.fn() }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write")
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext({})
 
@@ -33,7 +45,7 @@ describe("ApiKeyGuard", () => {
 
   it("rejects when api key validation fails", async () => {
     const apiKeyService = { validateApiKey: jest.fn().mockResolvedValue(false) }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write")
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext({ "x-api-key": "bad-key" })
 
@@ -46,7 +58,7 @@ describe("ApiKeyGuard", () => {
 
   it("allows when api key is valid", async () => {
     const apiKeyService = { validateApiKey: jest.fn().mockResolvedValue(true) }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write")
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext({ "x-api-key": "valid-key" })
 
@@ -56,7 +68,7 @@ describe("ApiKeyGuard", () => {
 
   it("extracts projectKey from params", async () => {
     const apiKeyService = { validateApiKey: jest.fn().mockResolvedValue(true) }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write")
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext(
       { "x-api-key": "valid-key" },
@@ -70,44 +82,67 @@ describe("ApiKeyGuard", () => {
     })
   })
 
-  it("extracts project_key from query", async () => {
+  it("never takes the project from the query string or an undeclared body field", async () => {
+    // 否则限定项目的 Key 在只带记录 ID 的接口上附一个自己有权的项目就能越权。
     const apiKeyService = { validateApiKey: jest.fn().mockResolvedValue(true) }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write")
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext(
       { "x-api-key": "valid-key" },
-      {},
-      { project_key: "queried-project" },
+      { version_id: "v1" },
+      { project_key: "queried-project", projectId: "queried-id" },
+      { project_key: "body-project", projectId: "body-id" },
     )
 
     await guard.canActivate(context)
     expect(apiKeyService.validateApiKey).toHaveBeenCalledWith("valid-key", "versions:write", {
       projectId: undefined,
-      projectKey: "queried-project",
+      projectKey: undefined,
     })
   })
 
-  it("extracts projectId from body", async () => {
+  it("takes the project from a declared body field", async () => {
     const apiKeyService = { validateApiKey: jest.fn().mockResolvedValue(true) }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write", { body: "project_key" })
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext(
       { "x-api-key": "valid-key" },
       {},
-      {},
-      { projectId: "body-project-id" },
+      { project_key: "queried-project" },
+      { project_key: "body-project" },
     )
 
     await guard.canActivate(context)
     expect(apiKeyService.validateApiKey).toHaveBeenCalledWith("valid-key", "versions:write", {
-      projectId: "body-project-id",
-      projectKey: undefined,
+      projectId: undefined,
+      projectKey: "body-project",
+    })
+  })
+
+  it("resolves the project of a record addressed by id", async () => {
+    const apiKeyService = {
+      validateApiKey: jest.fn().mockResolvedValue(true),
+      resolveRecordProject: jest.fn().mockResolvedValue("owner-project"),
+    }
+    declare("versions:write", { record: "version", param: "version_id" })
+    const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
+    const context = createMockExecutionContext(
+      { "x-api-key": "valid-key" },
+      { version_id: "v1" },
+      { projectKey: "another-project" },
+    )
+
+    await guard.canActivate(context)
+    expect(apiKeyService.resolveRecordProject).toHaveBeenCalledWith("version", "v1")
+    expect(apiKeyService.validateApiKey).toHaveBeenCalledWith("valid-key", "versions:write", {
+      projectId: undefined,
+      projectKey: "owner-project",
     })
   })
 
   it("handles array x-api-key header (takes first)", async () => {
     const apiKeyService = { validateApiKey: jest.fn().mockResolvedValue(true) }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write")
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = {
       switchToHttp: () => ({
@@ -131,7 +166,7 @@ describe("ApiKeyGuard", () => {
 
   it("denies an api key on an endpoint that declares no scope", async () => {
     const apiKeyService = { validateApiKey: jest.fn().mockResolvedValue(true) }
-    reflector.getAllAndOverride.mockReturnValue(undefined)
+    declare(undefined)
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext({ "x-api-key": "valid-key" })
 
@@ -142,7 +177,7 @@ describe("ApiKeyGuard", () => {
 
   it("accepts an api key sent as a bearer token", async () => {
     const apiKeyService = { validateApiKey: jest.fn().mockResolvedValue(true) }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write")
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext({ authorization: "Bearer vh_abc123" })
 
@@ -155,7 +190,7 @@ describe("ApiKeyGuard", () => {
 
   it("ignores a bearer token that is a JWT rather than an api key", async () => {
     const apiKeyService = { validateApiKey: jest.fn() }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write")
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext({ authorization: "Bearer eyJhbGci.eyJzdWIi.sig" })
 
@@ -165,7 +200,7 @@ describe("ApiKeyGuard", () => {
 
   it("ignores empty/whitespace string values for project fields", async () => {
     const apiKeyService = { validateApiKey: jest.fn().mockResolvedValue(true) }
-    reflector.getAllAndOverride.mockReturnValue("versions:write")
+    declare("versions:write")
     const guard = new ApiKeyGuard(apiKeyService as never, reflector as never)
     const context = createMockExecutionContext({ "x-api-key": "valid-key" }, { projectKey: "  " })
 

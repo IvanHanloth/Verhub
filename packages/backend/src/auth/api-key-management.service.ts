@@ -78,6 +78,23 @@ export class ApiKeyManagementService {
     return true
   }
 
+  /**
+   * 某条记录所属的项目键，供只带记录 ID 的接口做项目授权；记录不存在时为 undefined。
+   */
+  async resolveRecordProject(
+    record: "version" | "announcement" | "feedback",
+    id: string,
+  ): Promise<string | undefined> {
+    const where = { where: { id }, select: { projectKey: true } }
+    const found =
+      record === "version"
+        ? await this.prisma.version.findUnique(where)
+        : record === "announcement"
+          ? await this.prisma.announcement.findUnique(where)
+          : await this.prisma.feedback.findUnique(where)
+    return found?.projectKey
+  }
+
   async listApiKeys() {
     const keys = await this.prisma.apiKey.findMany({
       orderBy: { createdAt: "desc" },

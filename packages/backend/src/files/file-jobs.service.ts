@@ -166,7 +166,10 @@ export class FileJobsService implements OnApplicationBootstrap {
       }
 
       if (updated.sourceUrl) {
-        await this.applyToVersions(updated.projectKey, updated.sourceUrl, updated.objectKey)
+        await this.applyToVersions(updated.projectKey, updated.sourceUrl, updated.objectKey, {
+          sha256: updated.sha256,
+          size: Number(updated.size),
+        })
       }
       this.logger.log(`[files] stored ${file.objectKey} (${size} bytes)`)
     } catch (error) {
@@ -220,7 +223,12 @@ export class FileJobsService implements OnApplicationBootstrap {
   }
 
   /** 把项目内所有版本中指向 sourceUrl 的下载地址替换为直链。未配置分发域名时不替换。 */
-  async applyToVersions(projectKey: string, sourceUrl: string, objectKey: string): Promise<number> {
+  async applyToVersions(
+    projectKey: string,
+    sourceUrl: string,
+    objectKey: string,
+    stored?: { sha256: string | null; size: number },
+  ): Promise<number> {
     const base = distBaseUrl()
     if (!base) {
       return 0
@@ -234,7 +242,7 @@ export class FileJobsService implements OnApplicationBootstrap {
 
     let updated = 0
     for (const version of versions) {
-      const next = replaceVersionUrl(version, sourceUrl, target)
+      const next = replaceVersionUrl(version, sourceUrl, target, stored)
       if (!next) {
         continue
       }

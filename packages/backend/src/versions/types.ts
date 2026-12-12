@@ -8,6 +8,7 @@
 import { Prisma, Platform } from "@prisma/client"
 
 import type { PlatformValue } from "../common/platform"
+import type { DownloadLink } from "./download-link"
 
 /** 一份版本译文，语义同公告译文：留空的字段回落版本自身的值。 */
 export type VersionTranslationItem = {
@@ -33,7 +34,7 @@ export type VersionItem = {
   /** 全部译文，只在管理接口返回，供后台编辑。 */
   translations?: VersionTranslationItem[]
   download_url: string | null
-  download_links: Array<{ url: string; name?: string; platform?: string }>
+  download_links: DownloadLink[]
   forced: boolean
   is_latest: boolean
   is_preview: boolean
@@ -59,7 +60,7 @@ export type GithubReleasePreview = {
   title?: string
   content?: string
   download_url?: string
-  download_links: Array<{ url: string; name?: string; platform?: string }>
+  download_links: DownloadLink[]
   forced: boolean
   is_latest: boolean
   is_preview: boolean

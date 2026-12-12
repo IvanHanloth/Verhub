@@ -8,9 +8,11 @@ import {
   Patch,
   Post,
   Req,
+  UnauthorizedException,
   UseGuards,
 } from "@nestjs/common"
 
+import { extractClientIp, type ClientRequestLike } from "../common/client-context"
 import { AuthService } from "./auth.service"
 import { ApiKeyManagementService } from "./api-key-management.service"
 import { ChangePasswordDto } from "./dto/change-password.dto"
@@ -21,6 +23,7 @@ import { UpdateAdminAccountDto } from "./dto/update-admin-account.dto"
 import { UpdateAdminProfileDto } from "./dto/update-admin-profile.dto"
 import { UpdateApiKeyDto } from "./dto/update-api-key.dto"
 import { JwtAdminGuard } from "./guards/jwt-admin.guard"
+import { LoginAttemptLimiter } from "./login-attempt-limiter"
 
 type AdminRequest = {
   user?: {
@@ -33,11 +36,25 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly apiKeyManagementService: ApiKeyManagementService,
+    private readonly loginLimiter: LoginAttemptLimiter,
   ) {}
 
   @Post("login")
-  async login(@Body() dto: LoginDto) {
-    return this.authService.login(dto)
+  async login(@Body() dto: LoginDto, @Req() request: ClientRequestLike) {
+    // 同一来源连续输错到上限后整段窗口内直接拒绝，连密码都不再比对。
+    const ip = extractClientIp(request)
+    this.loginLimiter.assertAllowed(ip)
+
+    try {
+      const result = await this.authService.login(dto)
+      this.loginLimiter.recordSuccess(ip)
+      return result
+    } catch (error) {
+      if (error instanceof UnauthorizedException) {
+        this.loginLimiter.recordFailure(ip)
+      }
+      throw error
+    }
   }
 
   @Get("admin-profile")

@@ -84,7 +84,7 @@ describe("FeedbacksService", () => {
     expect(result.created_at).toBe(1767225600)
   })
 
-  it("stores contact and the hidden flag on submit", async () => {
+  it("stores contact and ignores a hidden flag sent by the submitter", async () => {
     const prisma = createPrismaMock()
     prisma.project.findUnique.mockResolvedValue({ projectKey: "verhub" })
     prisma.feedback.create.mockImplementation(({ data }: { data: Record<string, unknown> }) => ({
@@ -105,7 +105,8 @@ describe("FeedbacksService", () => {
     )
 
     expect(result.contact).toBe("user@example.com")
-    expect(result.is_hidden).toBe(true)
+    // 隐藏是管理动作，公开提交带上它也不生效。
+    expect(result.is_hidden).toBe(false)
   })
 
   it("defaults the hidden flag to false when the client omits it", async () => {

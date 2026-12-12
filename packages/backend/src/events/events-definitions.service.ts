@@ -136,9 +136,15 @@ export class EventsDefinitionsService {
     }
   }
 
-  async update(definitionId: string, dto: UpdateEventDefinitionDto): Promise<EventDefinitionItem> {
+  /** 定义必须属于路径里的项目：否则拿着别的项目的 ID 就能跨项目改动。 */
+  async update(
+    projectKey: string,
+    definitionId: string,
+    dto: UpdateEventDefinitionDto,
+  ): Promise<EventDefinitionItem> {
+    const key = await this.projectResolver.resolveCanonicalKeyOrThrow(projectKey)
     const existing = await this.prisma.eventDefinition.findUnique({ where: { id: definitionId } })
-    if (!existing) {
+    if (!existing || existing.projectKey !== key) {
       throw new NotFoundException("Event definition not found")
     }
 
@@ -165,12 +171,13 @@ export class EventsDefinitionsService {
     }
   }
 
-  async remove(definitionId: string): Promise<void> {
+  async remove(projectKey: string, definitionId: string): Promise<void> {
+    const key = await this.projectResolver.resolveCanonicalKeyOrThrow(projectKey)
     const existing = await this.prisma.eventDefinition.findUnique({
       where: { id: definitionId },
-      select: { id: true },
+      select: { id: true, projectKey: true },
     })
-    if (!existing) {
+    if (!existing || existing.projectKey !== key) {
       throw new NotFoundException("Event definition not found")
     }
     await this.prisma.eventDefinition.delete({ where: { id: definitionId } })

@@ -225,8 +225,8 @@ describe("toGithubReleaseDownloadLinks", () => {
       { name: "app.dmg", browser_download_url: "https://gh.com/app.dmg" },
     ]
     expect(toGithubReleaseDownloadLinks(assets)).toEqual([
-      { url: "https://gh.com/app.zip", name: "app.zip" },
-      { url: "https://gh.com/app.dmg", name: "app.dmg" },
+      { url: "https://gh.com/app.zip", name: "app.zip", kind: "file" },
+      { url: "https://gh.com/app.dmg", name: "app.dmg", kind: "file" },
     ])
   })
 
@@ -236,7 +236,7 @@ describe("toGithubReleaseDownloadLinks", () => {
       { name: "good", browser_download_url: "https://gh.com/good" },
     ]
     expect(toGithubReleaseDownloadLinks(assets)).toEqual([
-      { url: "https://gh.com/good", name: "good" },
+      { url: "https://gh.com/good", name: "good", kind: "file" },
     ])
   })
 
@@ -246,6 +246,8 @@ describe("toGithubReleaseDownloadLinks", () => {
 
   it("handles empty asset name", () => {
     const assets = [{ name: "  ", browser_download_url: "https://gh.com/dl" }]
-    expect(toGithubReleaseDownloadLinks(assets)).toEqual([{ url: "https://gh.com/dl" }])
+    expect(toGithubReleaseDownloadLinks(assets)).toEqual([
+      { url: "https://gh.com/dl", kind: "file" },
+    ])
   })
 })

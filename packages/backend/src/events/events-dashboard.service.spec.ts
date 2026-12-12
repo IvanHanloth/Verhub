@@ -97,19 +97,31 @@ describe("EventsDashboardService.update / remove", () => {
   it("404s on a card that does not exist", async () => {
     const { service } = build()
 
-    await expect(service.update("missing", { title: "x" })).rejects.toBeInstanceOf(
+    await expect(service.update("demo", "missing", { title: "x" })).rejects.toBeInstanceOf(
       NotFoundException,
     )
-    await expect(service.remove("missing")).rejects.toBeInstanceOf(NotFoundException)
+    await expect(service.remove("demo", "missing")).rejects.toBeInstanceOf(NotFoundException)
   })
 
   it("re-validates the query when one is supplied", async () => {
     const { prisma, service } = build()
-    prisma.eventDashboardCard.findUnique.mockResolvedValue({ id: "card-1" })
+    prisma.eventDashboardCard.findUnique.mockResolvedValue({ id: "card-1", projectKey: "demo" })
 
     await expect(
-      service.update("card-1", { query: { type: "value", events: [] } } as never),
+      service.update("demo", "card-1", { query: { type: "value", events: [] } } as never),
     ).rejects.toBeInstanceOf(BadRequestException)
     expect(prisma.eventDashboardCard.update).not.toHaveBeenCalled()
+  })
+
+  it("404s on a card that belongs to another project", async () => {
+    const { prisma, service } = build()
+    prisma.eventDashboardCard.findUnique.mockResolvedValue({ id: "card-1", projectKey: "other" })
+
+    await expect(service.update("demo", "card-1", { title: "x" })).rejects.toBeInstanceOf(
+      NotFoundException,
+    )
+    await expect(service.remove("demo", "card-1")).rejects.toBeInstanceOf(NotFoundException)
+    expect(prisma.eventDashboardCard.update).not.toHaveBeenCalled()
+    expect(prisma.eventDashboardCard.delete).not.toHaveBeenCalled()
   })
 })

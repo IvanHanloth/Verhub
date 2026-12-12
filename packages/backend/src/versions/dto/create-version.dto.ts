@@ -9,6 +9,7 @@ import {
   IsString,
   IsUrl,
   Matches,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -17,6 +18,7 @@ import { Type } from "class-transformer"
 
 import { LOCALE_PATTERN, MAX_LOCALE_LENGTH, NormalizeLocale } from "../../common/locale"
 import { NormalizePlatform, PLATFORM_VALUES, type PlatformValue } from "../../common/platform"
+import { MAX_SIGNATURE_LENGTH, type DownloadLinkKind } from "../download-link"
 
 const COMPARABLE_VERSION_PATTERN =
   /^(?<core>\d+(?:\.\d+)*)(?:-(?<tag>alpha|beta|rc)(?:\.(?<tail>\d+(?:\.\d+)*))?)?$/
@@ -36,6 +38,33 @@ export class VersionDownloadLinkDto {
   @IsString()
   @MaxLength(64)
   platform?: string
+
+  /**
+   * `file`：地址就是安装包本身；`page`：地址是下载页或第三方分发渠道，只能交给
+   * 浏览器打开。不写表示发布方没有声明。
+   */
+  @IsOptional()
+  @IsIn(["file", "page"])
+  kind?: DownloadLinkKind
+
+  /** 文件的 SHA-256（十六进制）。指向 Verhub 文件库的链接会自动补上。 */
+  @IsOptional()
+  @IsString()
+  @Matches(/^[0-9a-fA-F]{64}$/, { message: "sha256 must be 64 hexadecimal characters" })
+  sha256?: string
+
+  /** 文件字节数。 */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(Number.MAX_SAFE_INTEGER)
+  size?: number
+
+  /** 发布方对文件的签名，原样下发给客户端校验。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(MAX_SIGNATURE_LENGTH)
+  signature?: string
 }
 
 /**

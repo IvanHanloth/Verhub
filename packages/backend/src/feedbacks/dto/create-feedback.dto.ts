@@ -10,6 +10,8 @@ import {
   Min,
 } from "class-validator"
 
+import { MaxJsonBytes, PUBLIC_JSON_FIELD_MAX_BYTES } from "../../common/max-json-bytes.validator"
+
 import { NormalizePlatform, PLATFORM_VALUES, type PlatformValue } from "../../common/platform"
 import { MAX_PLATFORM_VERSION_LENGTH } from "../../stats/platform-detection"
 
@@ -61,5 +63,6 @@ export class CreateFeedbackDto {
 
   @IsOptional()
   @IsObject()
+  @MaxJsonBytes(PUBLIC_JSON_FIELD_MAX_BYTES)
   custom_data?: Record<string, unknown>
 }

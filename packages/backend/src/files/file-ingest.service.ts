@@ -24,7 +24,7 @@ import { StorageBackendsService } from "./storage-backends.service"
 import type { MirrorAssetsResult, StoredFileView } from "./types"
 import { UploadsService } from "./uploads.service"
 
-type DownloadLink = { url: string; name?: string; platform?: string }
+import { compactLink, type DownloadLink } from "../versions/download-link"
 
 /** 文件入库：上传完成登记、失败重试，以及 GitHub Release 附件镜像。 */
 @Injectable()
@@ -126,11 +126,26 @@ export class FileIngestService {
 
     const ready = await this.prisma.storedFile.findMany({
       where: { projectKey, status: "READY", sourceUrl: { in: assetUrls } },
-      select: { sourceUrl: true, objectKey: true },
+      select: { sourceUrl: true, objectKey: true, sha256: true, size: true },
     })
     const mapping = new Map(ready.map((row) => [row.sourceUrl!, buildDistUrl(base, row.objectKey)]))
+    const stored = new Map(ready.map((row) => [row.sourceUrl!, row]))
     return {
-      links: links.map((link) => ({ ...link, url: mapping.get(link.url) ?? link.url })),
+      links: links.map((link) => {
+        const target = mapping.get(link.url)
+        const file = stored.get(link.url)
+        // 附件自带的哈希和镜像副本对不上时不换地址：那份副本不是这个附件。
+        if (!target || (file?.sha256 && link.sha256 && link.sha256 !== file.sha256)) {
+          return link
+        }
+        return compactLink({
+          ...link,
+          url: target,
+          kind: "file",
+          sha256: link.sha256 ?? file?.sha256 ?? undefined,
+          size: link.size ?? (file?.sha256 ? Number(file.size) : undefined),
+        })
+      }),
       downloadUrl: downloadUrl ? (mapping.get(downloadUrl) ?? downloadUrl) : downloadUrl,
     }
   }
@@ -152,7 +167,10 @@ export class FileIngestService {
       })
 
       if (existing?.status === "READY") {
-        await this.jobs.applyToVersions(projectKey, url, existing.objectKey)
+        await this.jobs.applyToVersions(projectKey, url, existing.objectKey, {
+          sha256: existing.sha256,
+          size: Number(existing.size),
+        })
         result.reused += 1
         continue
       }

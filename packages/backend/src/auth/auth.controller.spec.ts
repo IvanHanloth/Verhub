@@ -1,6 +1,7 @@
-import { BadRequestException } from "@nestjs/common"
+import { BadRequestException, UnauthorizedException } from "@nestjs/common"
 
 import { AuthController } from "./auth.controller"
+import { LoginAttemptLimiter } from "./login-attempt-limiter"
 
 describe("AuthController", () => {
   const mockAuthService = {
@@ -19,10 +20,13 @@ describe("AuthController", () => {
   }
 
   let controller: AuthController
+  let limiter: LoginAttemptLimiter
+  const request = { headers: {}, ip: "203.0.113.7" }
 
   beforeEach(() => {
     jest.clearAllMocks()
-    controller = new AuthController(mockAuthService as never, mockApiKeyService as never)
+    limiter = new LoginAttemptLimiter()
+    controller = new AuthController(mockAuthService as never, mockApiKeyService as never, limiter)
   })
 
   // ── Login ──
@@ -32,9 +36,28 @@ describe("AuthController", () => {
     const expected = { access_token: "jwt", expires_in: 7200, user: {} }
     mockAuthService.login.mockResolvedValue(expected)
 
-    const result = await controller.login(dto as never)
+    const result = await controller.login(dto as never, request as never)
     expect(result).toBe(expected)
     expect(mockAuthService.login).toHaveBeenCalledWith(dto)
+  })
+
+  it("locks a source out after repeated failed logins", async () => {
+    process.env.VERHUB_LOGIN_MAX_FAILURES = "2"
+    const dto = { username: "admin", password: "wrong-pass" }
+    mockAuthService.login.mockRejectedValue(new UnauthorizedException("Invalid"))
+
+    await expect(controller.login(dto as never, request as never)).rejects.toThrow(
+      UnauthorizedException,
+    )
+    await expect(controller.login(dto as never, request as never)).rejects.toThrow(
+      UnauthorizedException,
+    )
+    // 第三次起连密码都不再比对。
+    await expect(controller.login(dto as never, request as never)).rejects.toMatchObject({
+      status: 429,
+    })
+    expect(mockAuthService.login).toHaveBeenCalledTimes(2)
+    delete process.env.VERHUB_LOGIN_MAX_FAILURES
   })
 
   // ── Profile ──

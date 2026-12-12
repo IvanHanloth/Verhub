@@ -115,6 +115,17 @@ export const openApiDocument: OpenApiDocument = {
               },
             },
           },
+          "429": {
+            description:
+              "同一来源连续登录失败次数过多，已被暂时锁定；响应体的 retry_after 为剩余秒数。",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/ErrorResponse",
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -7452,7 +7463,7 @@ export const openApiDocument: OpenApiDocument = {
           },
           new_password: {
             type: "string",
-            minLength: 6,
+            minLength: 8,
             maxLength: 128,
           },
         },
@@ -7468,7 +7479,7 @@ export const openApiDocument: OpenApiDocument = {
           },
           new_password: {
             type: "string",
-            minLength: 6,
+            minLength: 8,
             maxLength: 128,
           },
         },
@@ -10926,11 +10937,37 @@ export const openApiDocument: OpenApiDocument = {
             type: "string",
             maxLength: 64,
           },
+          kind: {
+            type: "string",
+            enum: ["file", "page"],
+            description:
+              "file 表示地址就是安装包本身；page 表示地址是下载页或第三方分发渠道（应用商店、 网盘、官网下载页），客户端只能交给浏览器打开，不能带校验信息。不写表示发布方没有声明。",
+          },
+          sha256: {
+            type: "string",
+            pattern: "^[0-9a-fA-F]{64}$",
+            description:
+              "文件的 SHA-256。指向本项目文件库的链接由服务端自动填写，GitHub Release 附件 在 GitHub 给出摘要时自动带上；其余链接由发布方选填。",
+          },
+          size: {
+            type: "integer",
+            minimum: 0,
+            description: "文件字节数，来源同 sha256。",
+          },
+          signature: {
+            type: "string",
+            maxLength: 4096,
+            description:
+              "发布方用离线私钥对文件做的签名，服务端只存储并原样下发，由客户端内置的公钥校验 （例如 Tauri updater 的 .sig 文件内容）。",
+          },
         },
         example: {
           url: "https://example.com/download/verhub-1.0.0.zip",
           name: "Windows 包",
           platform: "windows",
+          kind: "file",
+          sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          size: 48211968,
         },
       },
       CreateVersionDto: {
@@ -11889,7 +11926,8 @@ export const openApiDocument: OpenApiDocument = {
           is_hidden: {
             type: "boolean",
             default: false,
-            description: "隐藏后后台列表默认不返回（需 `include_hidden=true`），评分仍计入统计。",
+            description:
+              "隐藏后后台列表默认不返回（需 `include_hidden=true`），评分仍计入统计。仅管理端补录生效，公开提交接口忽略该字段。",
           },
           platform: {
             $ref: "#/components/schemas/Platform",
@@ -12124,10 +12162,12 @@ export const openApiDocument: OpenApiDocument = {
           device_info: {
             type: "object",
             additionalProperties: true,
+            description: "序列化后不超过 16 KiB。",
           },
           custom_data: {
             type: "object",
             additionalProperties: true,
+            description: "序列化后不超过 16 KiB。",
           },
         },
         example: {

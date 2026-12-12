@@ -215,7 +215,9 @@ export class FeedbacksService {
         rating: dto.rating,
         content: dto.content,
         contact: dto.contact,
-        isHidden: dto.is_hidden ?? false,
+        // 公开提交不认 is_hidden：隐藏是管理动作，让提交者自己带上它，就能塞进一批
+        // 后台默认视图里看不到的反馈。
+        isHidden: false,
         // The client's own declaration wins; the User-Agent guess only fills a gap.
         platform: toPlatform(dto.platform) ?? origin.platform,
         // 明细统一取 origin：它已经把 body / query / header / UA 四个来源按同一

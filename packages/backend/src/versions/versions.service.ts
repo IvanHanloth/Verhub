@@ -42,6 +42,8 @@ import {
   translationInclude,
 } from "./version-mapping"
 import { toPlatform, type PlatformValue } from "../common/platform"
+import { applyStoredIntegrity, distFileIdOf } from "../files/download-links"
+import { findPageLinkWithIntegrity, type DownloadLink } from "./download-link"
 import { searchContains } from "../common/query-filters"
 import type { VersionItem, VersionListResponse } from "./types"
 import { nowSeconds } from "./types"
@@ -329,7 +331,10 @@ export class VersionsService {
       const isLatest = dto.is_latest ?? !isPreview
       const publishedAt = dto.published_at ?? nowSeconds()
       const comparableVersion = this.resolveComparableVersion(dto.comparable_version, dto.version)
-      const downloadData = resolveDownloadData(dto.download_url, dto.download_links)
+      const downloadData = await this.withIntegrity(
+        normalizedKey,
+        resolveDownloadData(dto.download_url, dto.download_links),
+      )
 
       // 建行与「同项目其余 latest 降级」必须原子：否则两步之间存在多 latest 窗口，
       // 且第二步失败会留下多个 isLatest=true 的不一致状态。
@@ -465,11 +470,14 @@ export class VersionsService {
     const translations = await this.resolveTranslations(normalizedKey, dto.translations)
 
     try {
-      const nextDownloadData = resolveDownloadData(
-        dto.download_url,
-        dto.download_links,
-        version.downloadUrl,
-        parseDownloadLinks(version.downloadLinks),
+      const nextDownloadData = await this.withIntegrity(
+        normalizedKey,
+        resolveDownloadData(
+          dto.download_url,
+          dto.download_links,
+          version.downloadUrl,
+          parseDownloadLinks(version.downloadLinks),
+        ),
       )
 
       const nextIsPreview = dto.is_preview ?? version.isPreview
@@ -573,6 +581,46 @@ export class VersionsService {
   }
 
   // ── Private helpers ──
+
+  /**
+   * 写入前把下载链接的校验信息理顺：下载页不许带校验信息；指向本项目文件库的
+   * 链接自动补上库里记录的哈希与大小，发布方填的值与库里不符则拒绝。
+   */
+  private async withIntegrity<T extends { downloadLinks: DownloadLink[] | undefined }>(
+    projectKey: string,
+    data: T,
+  ): Promise<T> {
+    const links = data.downloadLinks
+    if (!links?.length) {
+      return data
+    }
+
+    const pageLink = findPageLinkWithIntegrity(links)
+    if (pageLink) {
+      throw new BadRequestException(
+        `download link ${pageLink} is a page, it cannot carry sha256, size or signature`,
+      )
+    }
+
+    const fileIds = links
+      .map((link) => distFileIdOf(link.url))
+      .filter((id): id is string => id !== null)
+    if (!fileIds.length) {
+      return data
+    }
+
+    const files = await this.prisma.storedFile.findMany({
+      where: { id: { in: fileIds }, projectKey, status: "READY" },
+      select: { id: true, objectKey: true, sha256: true, size: true },
+    })
+    const { links: next, conflict } = applyStoredIntegrity(links, files)
+    if (conflict) {
+      throw new BadRequestException(
+        `sha256 of download link ${conflict} does not match the stored file`,
+      )
+    }
+    return { ...data, downloadLinks: next }
+  }
 
   /**
    * 语言偏好 → 项目注册表里的主标签；没命中时 locale 为 null 并带一句提示。

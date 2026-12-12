@@ -1,9 +1,10 @@
 import "reflect-metadata"
-import { ValidationPipe } from "@nestjs/common"
+import { Logger, ValidationPipe } from "@nestjs/common"
 import { NestFactory } from "@nestjs/core"
 import type { NestExpressApplication } from "@nestjs/platform-express"
 
 import { AppModule } from "./app.module"
+import { findSecretProblems } from "./common/secret-checks"
 
 /**
  * JSON 请求体上限。公告正文与版本更新说明都不再校验长度，这里就是唯一的兜底防线，
@@ -13,6 +14,11 @@ import { AppModule } from "./app.module"
 const MAX_BODY_SIZE = "1mb"
 
 async function bootstrap(): Promise<void> {
+  const logger = new Logger("Security")
+  for (const problem of findSecretProblems(process.env)) {
+    logger.error(`[security] ${problem}`)
+  }
+
   // rawBody keeps the untouched request bytes on `req.rawBody`. The GitHub
   // webhook signs those exact bytes, and re-serializing the parsed JSON would
   // change key order and whitespace, so the HMAC would never match.

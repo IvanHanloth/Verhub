@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Optional, TypedDict
 
 #: 平台取值。提交时大小写不敏感，返回时统一小写；``others`` 是兜底。
 PLATFORMS = ("windows", "linux", "macos", "ios", "android", "web", "others")
@@ -32,9 +32,16 @@ class DeleteSuccessResponse(TypedDict):
 
 
 class VersionDownloadLink(TypedDict, total=False):
+    """版本的下载链接。校验信息全部可选：``kind == "page"`` 的链接是下载页或
+    第三方分发渠道，没有可校验的文件。"""
+
     url: str
     name: str
     platform: str
+    kind: Literal["file", "page"]
+    sha256: str
+    size: int
+    signature: str
 
 
 class _ProjectItemBase(TypedDict):

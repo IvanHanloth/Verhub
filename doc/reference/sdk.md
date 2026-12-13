@@ -254,6 +254,7 @@ HTTP 列里的 `{k}` 是项目 key，由客户端绑定自动填入，方法本�
 | 补录日志            | `create_log`                           | `createLog`                        | `POST /admin/projects/{k}/logs`                            |
 | 日志统计            | `get_log_statistics`                   | `getLogStatistics`                 | `GET /admin/logs/statistics`                               |
 | 事件定义列表        | `list_event_definitions`               | `listEventDefinitions`             | `GET /admin/projects/{k}/events/definitions`               |
+| 登记事件定义        | `create_event_definition`              | `createEventDefinition`            | `POST /admin/projects/{k}/events/definitions`              |
 | 更新事件定义        | `update_event_definition`              | `updateEventDefinition`            | `PATCH /admin/projects/{k}/events/definitions/{id}`        |
 | 删除事件定义        | `delete_event_definition`              | `deleteEventDefinition`            | `DELETE /admin/projects/{k}/events/definitions/{id}`       |
 | 事件概览            | `get_event_overview`                   | `getEventOverview`                 | `GET /admin/projects/{k}/events/stats/overview`            |
@@ -269,6 +270,7 @@ HTTP 列里的 `{k}` 是项目 key，由客户端绑定自动填入，方法本�
 | 更新看板卡片        | `update_dashboard_card`                | `updateDashboardCard`              | `PATCH /admin/projects/{k}/events/dashboards/cards/{id}`   |
 | 删除看板卡片        | `delete_dashboard_card`                | `deleteDashboardCard`              | `DELETE /admin/projects/{k}/events/dashboards/cards/{id}`  |
 | 删除某标识的事件    | `delete_event_subject`                 | `deleteEventSubject`               | `DELETE /admin/projects/{k}/events/subjects/{distinct_id}` |
+| 批量清除事件        | `purge_events`                         | `purgeEvents`                      | `POST /admin/projects/{k}/events/purge`                    |
 | 查 Webhook 配置     | `get_github_webhook`                   | `getGithubWebhook`                 | `GET /admin/projects/{k}/github-webhook`                   |
 | 设置 Webhook secret | `set_github_webhook_secret`            | `setGithubWebhookSecret`           | `PUT /admin/projects/{k}/github-webhook`                   |
 | 重置 Webhook secret | `regenerate_github_webhook_secret`     | `regenerateGithubWebhookSecret`    | `POST /admin/projects/{k}/github-webhook/regenerate`       |

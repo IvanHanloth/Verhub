@@ -627,3 +627,33 @@ test("东西半球与非整点偏移都按本地墙钟加偏移输出", () => {
 test("无效时刻返回 null 而不是抛错", () => {
   assert.equal(formatClientTime(new Date(Number.NaN)), null)
 })
+
+test("登记事件与批量清除打到各自的接口，dry_run: false 原样上送", async () => {
+  const calls = []
+  const client = new VerhubClient({
+    baseUrl: BASE_URL,
+    projectKey: "demo",
+    token: "tok",
+    fetch: async (url, init) => {
+      calls.push({ url, method: init.method, body: JSON.parse(init.body) })
+      return new Response("{}", { status: 200 })
+    },
+  })
+
+  await client.admin.createEventDefinition({ name: "app_opened", description: undefined })
+  await client.admin.purgeEvents({ start_time: 1, end_time: 2, event_name: "spam", dry_run: false })
+
+  assert.deepEqual(calls, [
+    {
+      url: `${BASE_URL}/admin/projects/demo/events/definitions`,
+      method: "POST",
+      body: { name: "app_opened" },
+    },
+    {
+      url: `${BASE_URL}/admin/projects/demo/events/purge`,
+      method: "POST",
+      // 服务端默认只预览，false 被当成缺省丢掉的话就永远删不掉。
+      body: { start_time: 1, end_time: 2, event_name: "spam", dry_run: false },
+    },
+  ])
+})

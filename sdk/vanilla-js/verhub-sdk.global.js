@@ -1943,7 +1943,7 @@ class AdminApi {
   // ---- 事件分析 ----
 
   /**
-   * 自动发现的事件清单。定义由采集端在第一次收到某个事件名时登记，没有创建接口。
+   * 自动发现的事件清单。定义由采集端在第一次收到某个事件名时登记。
    *
    * @param {object} [options] 区间、分页与搜索
    */
@@ -1959,6 +1959,24 @@ class AdminApi {
         search: options.search,
         include_archived: options.include_archived,
       },
+      auth: true,
+    })
+  }
+
+  /**
+   * 手工登记一个事件名。
+   *
+   * 平时用不上——定义由采集端自动发现。它是给事件名白名单（项目的
+   * `event_allowlist_enabled`）准备的：开启后未登记的事件名会被拒收。
+   * 已存在时服务端返回 409。
+   *
+   * @param {{name: string, display_name?: string, description?: string}} input
+   *   事件名，以及可选的显示名与描述
+   */
+  createEventDefinition(input) {
+    return this.http.request("POST", "/admin/projects/{projectKey}/events/definitions", {
+      pathParams: { projectKey: this.http.requireProjectKey() },
+      body: compact(Object.assign({}, input)),
       auth: true,
     })
   }
@@ -2049,7 +2067,8 @@ class AdminApi {
   /**
    * 漏斗转化。只读接口，所需 scope 是 events:read。
    *
-   * @param {{steps: Array<object>, window_seconds?: number}} options 步骤数组（2 到 8 步）
+   * @param {{steps: Array<object>, window_seconds?: number, app_version?: string}} options
+   *   步骤数组（2 到 8 步）；app_version 只把该应用版本的用户纳入漏斗
    */
   getFunnel(options) {
     return this.http.request("POST", "/admin/projects/{projectKey}/events/analysis/funnel", {
@@ -2062,7 +2081,8 @@ class AdminApi {
   /**
    * 留存矩阵。尚未走完的周期返回 null 而不是 0。
    *
-   * @param {{start_event: string, return_event?: string}} options 起始与回访事件
+   * @param {{start_event: string, return_event?: string, app_version?: string, date_property?: string}} options
+   *   起始与回访事件；date_property 以该属性里的日期（YYYY-MM-DD）为准而不是上报时间
    */
   getRetention(options) {
     return this.http.request("POST", "/admin/projects/{projectKey}/events/analysis/retention", {
@@ -2088,7 +2108,9 @@ class AdminApi {
   /**
    * 指标 DSL 求值。查询构建器与看板卡片共用这一个入口。
    *
-   * @param {object} query 指标定义；formula 支持 "A / B * 100" 形式的跨事件运算
+   * @param {object} query 指标定义；formula 支持 "A / B * 100" 形式的跨事件运算，
+   *   app_version 限定应用版本，date_property 以属性里的日期为准；
+   *   sum / avg / p95 等数值度量须同时给 property
    */
   runEventQuery(query) {
     return this.http.request("POST", "/admin/projects/{projectKey}/events/analysis/query", {
@@ -2163,6 +2185,24 @@ class AdminApi {
         auth: true,
       },
     )
+  }
+
+  /**
+   * 按条件批量清除事件明细，并从小时汇总与日活里扣掉对应的量。
+   * 用于清理被刷进来的垃圾数据。
+   *
+   * 默认只预览：不显式传 `dry_run: false` 不会删除任何数据。
+   *
+   * @param {{start_time: number, end_time: number, distinct_ids?: string[], ip_prefix?: string, event_name?: string, dry_run?: boolean}} input
+   *   接收时间段，加上标识、来源地址前缀、事件名中的至少一项
+   * @returns 命中与删除的数量
+   */
+  purgeEvents(input) {
+    return this.http.request("POST", "/admin/projects/{projectKey}/events/purge", {
+      pathParams: { projectKey: this.http.requireProjectKey() },
+      body: compact(Object.assign({}, input)),
+      auth: true,
+    })
   }
 
   // ---- GitHub Webhook ----

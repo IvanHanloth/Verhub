@@ -1,6 +1,7 @@
 import { INestApplication, ValidationPipe } from "@nestjs/common"
 import { ConfigModule } from "@nestjs/config"
 import { Test } from "@nestjs/testing"
+import { ThrottlerModule } from "@nestjs/throttler"
 import request from "supertest"
 
 import { DatabaseModule } from "../src/database/database.module"
@@ -23,6 +24,7 @@ describe("Versions update check (e2e)", () => {
     },
     project: {
       findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
     },
     version: {
       findFirst: jest.fn(),
@@ -45,7 +47,13 @@ describe("Versions update check (e2e)", () => {
     prismaMock.user.count.mockResolvedValue(1)
 
     const moduleFixture = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ isGlobal: true }), DatabaseModule, VersionsModule],
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true }),
+        // AppModule registers this globally; the public controllers' rate limit needs it.
+        ThrottlerModule.forRoot([{ ttl: 60000, limit: 100 }]),
+        DatabaseModule,
+        VersionsModule,
+      ],
     })
       .overrideProvider(PrismaService)
       .useValue(prismaMock)
@@ -69,6 +77,7 @@ describe("Versions update check (e2e)", () => {
     prismaMock.version.findMany.mockReset()
 
     prismaMock.user.count.mockResolvedValue(1)
+    prismaMock.project.findUniqueOrThrow.mockImplementation(prismaMock.project.findUnique)
   })
 
   afterAll(async () => {

@@ -12,6 +12,7 @@ import { createHmac } from "node:crypto"
 import { INestApplication, ValidationPipe } from "@nestjs/common"
 import { ConfigModule } from "@nestjs/config"
 import { Test } from "@nestjs/testing"
+import { ThrottlerModule } from "@nestjs/throttler"
 import request from "supertest"
 
 import { DatabaseModule } from "../src/database/database.module"
@@ -45,7 +46,7 @@ describe("GitHub webhook (e2e)", () => {
   const prismaMock = {
     // WebhooksModule pulls in AuthModule, whose bootstrap hook counts admins.
     user: { count: jest.fn() },
-    project: { findUnique: jest.fn(), update: jest.fn() },
+    project: { findUnique: jest.fn(), findUniqueOrThrow: jest.fn(), update: jest.fn() },
     version: {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
@@ -53,6 +54,7 @@ describe("GitHub webhook (e2e)", () => {
       update: jest.fn(),
       updateMany: jest.fn(),
     },
+    $transaction: jest.fn(),
   }
 
   beforeAll(async () => {
@@ -60,7 +62,13 @@ describe("GitHub webhook (e2e)", () => {
     prismaMock.user.count.mockResolvedValue(1)
 
     const moduleFixture = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ isGlobal: true }), DatabaseModule, WebhooksModule],
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true }),
+        // AppModule registers this globally; the public controllers' rate limit needs it.
+        ThrottlerModule.forRoot([{ ttl: 60000, limit: 100 }]),
+        DatabaseModule,
+        WebhooksModule,
+      ],
     })
       .overrideProvider(PrismaService)
       .useValue(prismaMock)
@@ -76,6 +84,11 @@ describe("GitHub webhook (e2e)", () => {
     jest.resetAllMocks()
 
     prismaMock.project.findUnique.mockResolvedValue(PROJECT)
+    // Both call styles: an interactive callback, or a list of pending queries.
+    prismaMock.$transaction.mockImplementation((work: unknown) =>
+      typeof work === "function" ? work(prismaMock) : Promise.all(work as Promise<unknown>[]),
+    )
+    prismaMock.project.findUniqueOrThrow.mockImplementation(prismaMock.project.findUnique)
     prismaMock.version.findUnique.mockResolvedValue(null)
     prismaMock.version.findFirst.mockResolvedValue(null)
     prismaMock.version.updateMany.mockResolvedValue({ count: 0 })

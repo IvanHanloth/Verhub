@@ -5,6 +5,7 @@ import { PrismaService } from "../database/prisma.service"
 import { ProjectResolverService } from "../database/project-resolver.service"
 import { DAY_SECONDS, floorTo, type StatsRange } from "../stats/bucket-utils"
 import { andAll, compileFilters } from "./dsl/compile"
+import { rangeCondition, timeExpression, versionCondition, type DetailScope } from "./dsl/scope"
 import type { QueryFunnelDto, QueryPathsDto, QueryRetentionDto } from "./dto/query-events.dto"
 
 export type FunnelStepResult = {
@@ -89,6 +90,7 @@ export class EventsAnalysisService {
           AND "eventName" = ${firstStep.event_name}
           AND "occurredAt" >= ${range.startTime}
           AND "occurredAt" <= ${range.endTime}
+          AND ${versionCondition({ range, tzShift: 0, appVersion: query.app_version })}
           AND ${andAll(compileFilters(firstStep.filters))}
         GROUP BY "distinctId"
       )`
@@ -169,6 +171,12 @@ export class EventsAnalysisService {
     const key = await this.resolveProjectKey(projectKey)
     const periodSeconds = query.period === "week" ? DAY_SECONDS * 7 : DAY_SECONDS
     const shift = query.tz_offset_minutes * 60
+    const scope: DetailScope = {
+      range,
+      tzShift: shift,
+      dateProperty: query.date_property,
+      appVersion: query.app_version,
+    }
 
     const returnCondition = query.return_event
       ? Prisma.sql`AND e."eventName" = ${query.return_event}`
@@ -178,12 +186,12 @@ export class EventsAnalysisService {
       Array<{ cohort: bigint; period: bigint; users: bigint }>
     >`
       WITH first_seen AS (
-        SELECT "distinctId", MIN("occurredAt") AS t
+        SELECT "distinctId", MIN(${timeExpression(scope)}) AS t
         FROM "EventRecord"
         WHERE "projectKey" = ${key}
           AND "eventName" = ${query.start_event}
-          AND "occurredAt" >= ${range.startTime}
-          AND "occurredAt" <= ${range.endTime}
+          AND ${rangeCondition(scope)}
+          AND ${versionCondition(scope)}
         GROUP BY "distinctId"
       ),
       cohort AS (
@@ -195,11 +203,10 @@ export class EventsAnalysisService {
       activity AS (
         SELECT DISTINCT
           e."distinctId",
-          (FLOOR((e."occurredAt" + ${shift})::numeric / ${periodSeconds}) * ${periodSeconds} - ${shift})::bigint AS d
+          (FLOOR((${timeExpression(scope, "e")} + ${shift})::numeric / ${periodSeconds}) * ${periodSeconds} - ${shift})::bigint AS d
         FROM "EventRecord" e
         WHERE e."projectKey" = ${key}
-          AND e."occurredAt" >= ${range.startTime}
-          AND e."occurredAt" <= ${range.endTime}
+          AND ${rangeCondition(scope, "e")}
           ${returnCondition}
       )
       SELECT

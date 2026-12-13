@@ -586,6 +586,8 @@ model EventRecord {
   city            String?
   platform        Platform?
   platformVersion String?
+  /// 上报方的应用版本，取自 app_version 字段或 SDK 的 User-Agent，见 events/app-version.ts。
+  appVersion      String?
 
   project Project @relation(fields: [projectKey], references: [projectKey], onDelete: Cascade)
 
@@ -593,6 +595,7 @@ model EventRecord {
   @@index([projectKey, eventName, occurredAt])
   @@index([projectKey, distinctId, occurredAt])
   @@index([projectKey, sessionId, occurredAt])
+  @@index([projectKey, appVersion, occurredAt])
   @@index([projectKey, occurredAt])
   /// 属性筛选与分组走 JSONB 包含查询。jsonb_path_ops 比默认算子类小得多，
   /// 代价是只支持 @>——而按属性等值筛选正是这里唯一需要的形状。

@@ -141,6 +141,7 @@ export function ShareTable({
   measureHeader,
   tailCount = 0,
   tailLabel = "其他",
+  showShare = true,
 }: {
   items: Array<DistributionItem & { suffix?: string }>
   total: number
@@ -148,6 +149,8 @@ export function ShareTable({
   measureHeader: string
   tailCount?: number
   tailLabel?: string
+  /** 各行不可相加（平均值、比率）时占比没有意义，传 false 隐藏该列。 */
+  showShare?: boolean
 }) {
   return (
     <div className="-mx-1 overflow-x-auto px-1">
@@ -156,7 +159,7 @@ export function ShareTable({
           <tr className="border-b border-slate-900/10 dark:border-white/10">
             <th className="py-2 text-left font-medium">{categoryHeader}</th>
             <th className="py-2 text-right font-medium">{measureHeader}</th>
-            <th className="py-2 text-right font-medium">占比</th>
+            {showShare ? <th className="py-2 text-right font-medium">占比</th> : null}
           </tr>
         </thead>
         <tbody>
@@ -175,14 +178,18 @@ export function ShareTable({
                 {item.suffix ? <span className="text-slate-400">{item.suffix}</span> : null}
               </td>
               <td className="py-2 text-right tabular-nums">{formatNumber(item.count)}</td>
-              <td className="py-2 text-right tabular-nums">{percent(item.count, total)}</td>
+              {showShare ? (
+                <td className="py-2 text-right tabular-nums">{percent(item.count, total)}</td>
+              ) : null}
             </tr>
           ))}
           {tailCount > 0 ? (
             <tr className="text-slate-500 dark:text-slate-400">
               <td className="py-2 text-xs">{tailLabel}</td>
               <td className="py-2 text-right tabular-nums">{formatNumber(tailCount)}</td>
-              <td className="py-2 text-right tabular-nums">{percent(tailCount, total)}</td>
+              {showShare ? (
+                <td className="py-2 text-right tabular-nums">{percent(tailCount, total)}</td>
+              ) : null}
             </tr>
           ) : null}
         </tbody>

@@ -11,7 +11,7 @@ import { formatNumber } from "@/components/analytics/chart-utils"
 import { heatColor } from "@/components/analytics/heat-scale"
 import { getRetention, type EventRange, type RetentionResponse } from "@/lib/events-api"
 
-import { EventPicker, fieldClass, useEventDefinitions } from "./event-controls"
+import { EventPicker, TextField, fieldClass, useEventDefinitions } from "./event-controls"
 import { EmptyHint, EventsShell, ErrorBanner, NoEventsHint } from "./events-shell"
 
 /**
@@ -52,6 +52,8 @@ function RetentionBody({
   const [returnEvent, setReturnEvent] = React.useState("")
   const [period, setPeriod] = React.useState<"day" | "week">("day")
   const [periods, setPeriods] = React.useState(14)
+  const [appVersion, setAppVersion] = React.useState("")
+  const [dateProperty, setDateProperty] = React.useState("")
   const [result, setResult] = React.useState<RetentionResponse | null>(null)
   const [running, setRunning] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -77,6 +79,8 @@ function RetentionBody({
           ...(returnEvent ? { return_event: returnEvent } : {}),
           period,
           periods,
+          ...(appVersion.trim() ? { app_version: appVersion.trim() } : {}),
+          ...(dateProperty.trim() ? { date_property: dateProperty.trim() } : {}),
         }),
       )
     } catch (cause: unknown) {
@@ -140,6 +144,19 @@ function RetentionBody({
             className={`${fieldClass} w-20`}
           />
         </label>
+
+        <TextField
+          label="进入队列时的版本"
+          value={appVersion}
+          onChange={setAppVersion}
+          placeholder="不限，如 4.0.0"
+        />
+        <TextField
+          label="日期属性"
+          value={dateProperty}
+          onChange={setDateProperty}
+          placeholder="留空用上报时间"
+        />
 
         <Button onClick={() => void run()} disabled={running}>
           {running ? <Loader2 className="size-4 animate-spin" /> : null}

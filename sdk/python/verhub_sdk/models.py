@@ -653,6 +653,8 @@ class DslEvent(TypedDict, total=False):
     #: 单个大写字母，公式里靠它引用。
     alias: str
     measure: str
+    #: 数值聚合（"sum" / "avg" / "p95" 等）的对象，此时必填。
+    property: str
     filters: List[EventFilter]
 
 
@@ -671,7 +673,12 @@ class EventQuery(TypedDict, total=False):
     filters: List[EventFilter]
     #: 跨事件运算，例如 "A / B * 100"。只认别名、数字与 + - * / ( )。
     formula: str
+    #: breakdown 必填；timeseries 给了就把第一个事件拆成多条序列，此时不支持公式。
     group_by: DslGroupBy
+    #: 只看这个应用版本上报的事件。
+    app_version: str
+    #: 以这个属性里的日期（YYYY-MM-DD）为准而不是上报时间，只支持按天。
+    date_property: str
     granularity: str
     limit: int
     start_time: int
@@ -686,7 +693,7 @@ class EventQueryResponse(TypedDict, total=False):
     end_time: int
     type: str
     series: List[EventSeries]
-    total: int
+    total: float
     buckets: List[EventCountBucket]
     values: Dict[str, float]
     result: float

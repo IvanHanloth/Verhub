@@ -113,6 +113,31 @@ export function EventPicker({
   )
 }
 
+/** 带标题的文本输入，应用版本、日期属性这类可选条件共用。 */
+export function TextField({
+  label,
+  value,
+  onChange,
+  placeholder,
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  placeholder?: string
+}) {
+  return (
+    <label className="space-y-1">
+      <span className="block text-xs text-slate-500 dark:text-slate-400">{label}</span>
+      <input
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        className={cn(fieldClass, "w-44")}
+      />
+    </label>
+  )
+}
+
 type FilterEditorProps = {
   filters: EventFilter[]
   onChange: (filters: EventFilter[]) => void

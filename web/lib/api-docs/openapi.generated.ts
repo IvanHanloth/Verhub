@@ -12533,6 +12533,12 @@ export const openApiDocument: OpenApiDocument = {
           platform_version: {
             type: "string",
           },
+          app_version: {
+            type: "string",
+            maxLength: 64,
+            description:
+              "应用自身的版本，供「按版本对比」。省略时从 SDK 的 User-Agent 里取应用标识 （如 `verhub-sdk-rust/0.2.9 MyApp/1.2` 得到 1.2）；浏览器里脚本改不了 User-Agent，需要这一维就显式给。\n",
+          },
         },
       },
       IngestEventsResponse: {
@@ -13166,6 +13172,11 @@ export const openApiDocument: OpenApiDocument = {
             default: 604800,
             description: "从**第一步**算起的转化窗口，不是相邻两步之间。",
           },
+          app_version: {
+            type: "string",
+            maxLength: 64,
+            description: "只把这个应用版本的用户纳入漏斗；之后的步骤不限版本，升级了也算。",
+          },
         },
         example: {
           steps: [
@@ -13283,6 +13294,17 @@ export const openApiDocument: OpenApiDocument = {
             minimum: 2,
             maximum: 30,
             default: 14,
+          },
+          app_version: {
+            type: "string",
+            maxLength: 64,
+            description: "只把这个应用版本的用户纳入队列；之后的回访不限版本，升级了也算。",
+          },
+          date_property: {
+            type: "string",
+            maxLength: 128,
+            description:
+              "以这个属性里的日期（YYYY-MM-DD）为准，而不是上报时间；起始与回访事件 同一口径，没有该属性的事件不计入。\n",
           },
         },
         example: {
@@ -13474,10 +13496,26 @@ export const openApiDocument: OpenApiDocument = {
           },
           measure: {
             type: "string",
-            enum: ["count", "unique_users", "count_per_user"],
+            enum: [
+              "count",
+              "unique_users",
+              "count_per_user",
+              "sum",
+              "avg",
+              "min",
+              "max",
+              "median",
+              "p90",
+              "p95",
+            ],
             default: "count",
             description:
-              "count_per_user 的分母是整个区间的独立标识数而不是每个时间桶的—— 按桶取分母会让「人均次数」在冷清的时段被放大成失真的尖峰。\n",
+              "sum 及之后的几种对数值属性聚合，须同时给 property；缺失与非数字的取值跳过 而不是当成 0，一个可用取值都没有时结果为 0。\n\ncount_per_user 的分母是整个区间的独立标识数而不是每个时间桶的—— 按桶取分母会让「人均次数」在冷清的时段被放大成失真的尖峰。\n",
+          },
+          property: {
+            type: "string",
+            maxLength: 128,
+            description: "数值聚合的对象，measure 为 sum / avg / p95 等时必填，其余忽略。",
           },
           filters: {
             type: "array",
@@ -13494,7 +13532,7 @@ export const openApiDocument: OpenApiDocument = {
         properties: {
           kind: {
             type: "string",
-            enum: ["property", "platform", "region", "event"],
+            enum: ["property", "platform", "region", "event", "app_version"],
           },
           key: {
             type: "string",
@@ -13553,6 +13591,17 @@ export const openApiDocument: OpenApiDocument = {
           group_by: {
             $ref: "#/components/schemas/DslGroupByDto",
           },
+          app_version: {
+            type: "string",
+            maxLength: 64,
+            description: "只看这个应用版本上报的事件。",
+          },
+          date_property: {
+            type: "string",
+            maxLength: 128,
+            description:
+              "以这个属性里的日期（YYYY-MM-DD）为准，而不是上报时间，用于补发的日汇总。 没有该属性或写法不对的事件不计入；timeseries 只支持 granularity 为 day。\n",
+          },
           granularity: {
             type: "string",
             enum: ["hour", "day"],
@@ -13586,7 +13635,7 @@ export const openApiDocument: OpenApiDocument = {
         type: "object",
         required: ["start_time", "end_time", "type"],
         description:
-          "形状随 type 变化：timeseries 返回 series，breakdown 返回 total 与 buckets，value 返回 values 与 result。\n\nbreakdown 只算第一个事件，按它的 measure 与 filters（叠加公共 filters）分组； total 是不分组时的整体值，measure 为 unique_users 时不等于各桶之和， 因为同一个标识可以落进多个桶。\n",
+          "形状随 type 变化：timeseries 返回 series，breakdown 返回 total 与 buckets，value 返回 values 与 result。\n\nbreakdown 没有公式时只算第一个事件，按它的 measure 与 filters（叠加公共 filters）分组；给了公式则在每个桶内对各事件分别求值再代入（按 event 分组时 公式不生效）。total 是不分组时的整体值，不一定等于各桶之和：同一个标识可以 落进多个桶，平均值与分位数也不可相加。\n\ntimeseries 给了 group_by 时把第一个事件拆成多条序列，序列的 key 是该维度的 取值，此时不支持公式。\n",
         properties: {
           start_time: {
             type: "integer",
@@ -13605,7 +13654,7 @@ export const openApiDocument: OpenApiDocument = {
             },
           },
           total: {
-            type: "integer",
+            type: "number",
           },
           buckets: {
             type: "array",

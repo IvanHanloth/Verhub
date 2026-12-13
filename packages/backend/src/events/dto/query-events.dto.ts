@@ -21,8 +21,9 @@ import {
   NormalizeOptionalBoolean,
   NormalizeSearch,
 } from "../../common/query-filters"
+import { MAX_APP_VERSION_LENGTH } from "../app-version"
 import { MAX_EVENT_NAME_LENGTH } from "../event-name"
-import { EventFilterDto } from "./event-filter.dto"
+import { EventFilterDto, MAX_PROPERTY_KEY_LENGTH } from "./event-filter.dto"
 
 /** Transform that coerces a query-string value to a number, preserving undefined. */
 function NumberTransform() {
@@ -195,6 +196,13 @@ export class QueryFunnelDto extends QueryRequestStatsDto {
   @Min(60)
   @Max(MAX_FUNNEL_WINDOW_SECONDS)
   window_seconds: number = 7 * 86400
+
+  /** 只把这个应用版本的用户纳入漏斗；之后的步骤不限版本，升级了也算。 */
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(MAX_APP_VERSION_LENGTH)
+  app_version?: string
 }
 
 /** 留存矩阵的周期数上限。行列都是这个数，超过屏幕也放不下。 */
@@ -223,6 +231,23 @@ export class QueryRetentionDto extends QueryRequestStatsDto {
   @Min(2)
   @Max(MAX_RETENTION_PERIODS)
   periods: number = 14
+
+  /** 只把这个应用版本的用户纳入队列；之后的回访不限版本，升级了也算。 */
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(MAX_APP_VERSION_LENGTH)
+  app_version?: string
+
+  /**
+   * 以这个属性里的日期（YYYY-MM-DD）为准，而不是上报时间，起始与回访事件同一口径。
+   * 没有该属性的事件不计入。
+   */
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(MAX_PROPERTY_KEY_LENGTH)
+  date_property?: string
 }
 
 /** 路径深度上限。桑基图超过六层就没人看得懂了，查询代价也随层数线性增长。 */

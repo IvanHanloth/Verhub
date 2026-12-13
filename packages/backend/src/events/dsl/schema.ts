@@ -12,13 +12,16 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from "class-validator"
 
 import { QueryRequestStatsDto } from "../../stats/dto/query-request-stats.dto"
 import { EventFilterDto, MAX_PROPERTY_KEY_LENGTH } from "../dto/event-filter.dto"
 import { MAX_EVENT_NAME_LENGTH } from "../event-name"
+import { MAX_APP_VERSION_LENGTH } from "../app-version"
 import { MAX_FORMULA_LENGTH } from "./formula"
+import { EVENT_MEASURES, isNumericMeasure, type EventMeasure } from "./measure"
 
 /**
  * 指标 DSL：查询构建器产出的结构，也是看板卡片存下来的东西。
@@ -28,10 +31,6 @@ import { MAX_FORMULA_LENGTH } from "./formula"
  * 校验分两层：这里用 class-validator 挡住结构与取值范围，compile.ts 负责把
  * 属性条件编译成参数化 SQL，formula.ts 负责在不求助 eval 的前提下算公式。
  */
-
-/** 单个事件的度量方式。 */
-export const EVENT_MEASURES = ["count", "unique_users", "count_per_user"] as const
-export type EventMeasure = (typeof EVENT_MEASURES)[number]
 
 /** 别名取单个大写字母，公式里靠它引用；上限 6 个，够写任何看得懂的指标。 */
 export const MAX_DSL_EVENTS = 6
@@ -50,6 +49,13 @@ export class DslEventDto {
   @IsIn(EVENT_MEASURES)
   measure: EventMeasure = "count"
 
+  /** 数值聚合（sum / avg / p95 等）的对象，此时必填；其余度量忽略。 */
+  @ValidateIf((event: DslEventDto) => isNumericMeasure(event.measure))
+  @IsString({ message: "数值聚合必须提供 property" })
+  @MinLength(1, { message: "数值聚合必须提供 property" })
+  @MaxLength(MAX_PROPERTY_KEY_LENGTH)
+  property?: string
+
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(10)
@@ -58,9 +64,12 @@ export class DslEventDto {
   filters?: EventFilterDto[]
 }
 
+export const DSL_GROUP_KINDS = ["property", "platform", "region", "event", "app_version"] as const
+export type DslGroupKind = (typeof DSL_GROUP_KINDS)[number]
+
 export class DslGroupByDto {
-  @IsIn(["property", "platform", "region", "event"])
-  kind!: "property" | "platform" | "region" | "event"
+  @IsIn(DSL_GROUP_KINDS)
+  kind!: DslGroupKind
 
   /** kind = property 时必填，其余忽略。 */
   @IsOptional()
@@ -106,10 +115,31 @@ export class EventQueryDto extends QueryRequestStatsDto {
   @MaxLength(MAX_FORMULA_LENGTH)
   formula?: string
 
+  /**
+   * 分组维度。breakdown 必填；timeseries 给了就把第一个事件拆成多条序列，
+   * 例如按 app_version 看各版本的走势。
+   */
   @IsOptional()
   @ValidateNested()
   @Type(() => DslGroupByDto)
   group_by?: DslGroupByDto
+
+  /** 只看某个应用版本上报的事件。 */
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(MAX_APP_VERSION_LENGTH)
+  app_version?: string
+
+  /**
+   * 以这个属性里的日期（YYYY-MM-DD）为准，而不是上报时间；只支持按天。
+   * 没有该属性的事件不计入，见 scope.ts。
+   */
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(MAX_PROPERTY_KEY_LENGTH)
+  date_property?: string
 
   @IsOptional()
   @IsIn(["hour", "day"])

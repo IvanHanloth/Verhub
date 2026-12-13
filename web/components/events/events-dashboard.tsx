@@ -16,7 +16,6 @@ import {
   type DashboardCardItem,
   type EventQueryResponse,
   type EventRange,
-  type Granularity,
 } from "@/lib/events-api"
 
 import { EmptyHint, EventsShell, ErrorBanner } from "./events-shell"
@@ -35,13 +34,8 @@ export function EventsDashboard() {
       description="保存下来的查询卡片。每张卡片按当前选中的区间实时计算——存的是定义不是结果，所以换个区间看到的就是那个区间的数字。"
       defaultRangeIndex={2}
     >
-      {({ projectKey, range, granularity, reloadToken }) => (
-        <DashboardBody
-          projectKey={projectKey}
-          range={range}
-          granularity={granularity}
-          reloadToken={reloadToken}
-        />
+      {({ projectKey, range, reloadToken }) => (
+        <DashboardBody projectKey={projectKey} range={range} reloadToken={reloadToken} />
       )}
     </EventsShell>
   )
@@ -50,12 +44,10 @@ export function EventsDashboard() {
 function DashboardBody({
   projectKey,
   range,
-  granularity,
   reloadToken,
 }: {
   projectKey: string
   range: EventRange
-  granularity: Granularity
   reloadToken: number
 }) {
   const [cards, setCards] = React.useState<DashboardCardItem[]>([])
@@ -152,7 +144,6 @@ function DashboardBody({
             card={card}
             projectKey={projectKey}
             range={range}
-            granularity={granularity}
             reloadToken={reloadToken}
             canMoveUp={index > 0}
             canMoveDown={index + 1 < cards.length}
@@ -170,7 +161,6 @@ function DashboardCard({
   card,
   projectKey,
   range,
-  granularity,
   reloadToken,
   canMoveUp,
   canMoveDown,
@@ -181,7 +171,6 @@ function DashboardCard({
   card: DashboardCardItem
   projectKey: string
   range: EventRange
-  granularity: Granularity
   reloadToken: number
   canMoveUp: boolean
   canMoveDown: boolean
@@ -256,7 +245,7 @@ function DashboardCard({
           <Loader2 className="size-4 animate-spin text-slate-400" />
         </div>
       ) : (
-        <QueryResultView result={result} granularity={granularity} />
+        <QueryResultView result={result} query={card.query} />
       )}
     </AdminCard>
   )

@@ -60,7 +60,12 @@ export function TrendLineChart({
       <LineChart data={data} margin={{ left: 4, right: 12, top: 8, bottom: 4 }}>
         <CartesianGrid vertical={false} strokeDasharray="3 3" />
         <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} minTickGap={32} />
-        <YAxis tickLine={false} axisLine={false} width={36} allowDecimals={false} />
+        <YAxis
+          tickLine={false}
+          axisLine={false}
+          width={36}
+          allowDecimals={points.some((point) => !Number.isInteger(point.count))}
+        />
         <ChartTooltip content={<ChartTooltipContent />} />
         <Line
           dataKey="count"
@@ -81,6 +86,8 @@ type StackedTrendProps = {
   granularity: Granularity
   /** 序列名的解释方式：枚举维度查中文表，版本号原样显示。 */
   naming: "endpoint" | "platform" | "raw"
+  /** 各序列不可相加（平均值、分位数、独立用户数）时传 false，改画互不叠加的折线。 */
+  stacked?: boolean
   className?: string
 }
 
@@ -97,6 +104,7 @@ export function StackedTrendChart({
   series,
   granularity,
   naming,
+  stacked = true,
   className = "aspect-[16/7] w-full",
 }: StackedTrendProps) {
   const { data, config, keys } = React.useMemo(() => {
@@ -131,17 +139,17 @@ export function StackedTrendChart({
       <AreaChart data={data} margin={{ left: 4, right: 12, top: 8, bottom: 4 }}>
         <CartesianGrid vertical={false} strokeDasharray="3 3" />
         <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} minTickGap={32} />
-        <YAxis tickLine={false} axisLine={false} width={36} allowDecimals={false} />
+        <YAxis tickLine={false} axisLine={false} width={36} allowDecimals={!stacked} />
         <ChartTooltip content={<ChartTooltipContent labelKey="label" />} />
         {keys.map((key) => (
           <Area
             key={key}
             dataKey={key}
             type="monotone"
-            stackId="stack"
+            stackId={stacked ? "stack" : undefined}
             stroke={`var(--color-${key})`}
             fill={`var(--color-${key})`}
-            fillOpacity={0.35}
+            fillOpacity={stacked ? 0.35 : 0}
             strokeWidth={1.5}
             isAnimationActive={false}
           />

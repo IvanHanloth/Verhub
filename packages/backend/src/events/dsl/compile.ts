@@ -80,9 +80,17 @@ function compileFilter(filter: EventFilterDto, properties: Prisma.Sql): Prisma.S
 }
 
 /**
- * 数值比较。左边用正则挡掉非数字文本再转 numeric——不挡的话一行脏数据就会让
- * 整个查询以 invalid input syntax 失败，而不是安静地落选。
+ * 把属性文本转成数值，转不了的为 NULL——不挡的话一行脏数据就会让整个查询以
+ * invalid input syntax 失败，而不是安静地落选。
+ *
+ * 用 CASE 而不是「正则 AND 转换」：AND 两侧的求值顺序 Postgres 不作保证。
+ * 整数部分限 30 位，免得一串上千位的数字在聚合转 double 时溢出报错。
  */
+export function numericValue(text: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`(CASE WHEN ${text} ~ '^-?[0-9]{1,30}([.][0-9]+)?$' THEN (${text})::numeric END)`
+}
+
+/** 数值比较，非数字文本一侧为 NULL，条件不成立。 */
 function numeric(text: Prisma.Sql, operator: Prisma.Sql, filter: EventFilterDto): Prisma.Sql {
   const value = Number(single(filter))
   if (!Number.isFinite(value)) {
@@ -90,7 +98,7 @@ function numeric(text: Prisma.Sql, operator: Prisma.Sql, filter: EventFilterDto)
     // 一张卡片配错了不该让整个页面挂掉。
     return Prisma.sql`FALSE`
   }
-  return Prisma.sql`(${text} ~ '^-?[0-9]+(\.[0-9]+)?$' AND (${text})::numeric ${operator} ${value})`
+  return Prisma.sql`(${numericValue(text)} ${operator} ${value})`
 }
 
 function single(filter: EventFilterDto): string {

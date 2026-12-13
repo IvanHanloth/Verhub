@@ -1052,6 +1052,8 @@ export type FunnelOptions = EventRangeOptions & {
   steps: FunnelStep[]
   /** 从**第一步**算起的转化窗口（秒），不是相邻两步之间。默认 7 天。 */
   window_seconds?: number
+  /** 只把这个应用版本的用户纳入漏斗；之后的步骤不限版本。 */
+  app_version?: string
 }
 
 export type FunnelStepResult = {
@@ -1078,6 +1080,10 @@ export type RetentionOptions = EventRangeOptions & {
   return_event?: string
   period?: "day" | "week"
   periods?: number
+  /** 只把这个应用版本的用户纳入队列；之后的回访不限版本。 */
+  app_version?: string
+  /** 以这个属性里的日期（YYYY-MM-DD）为准，而不是上报时间。 */
+  date_property?: string
 }
 
 export type RetentionCell = { period: number; users: number; rate: number }
@@ -1122,18 +1128,31 @@ export type PathsResponse = {
   data: PathEdge[]
 }
 
-export type EventMeasure = "count" | "unique_users" | "count_per_user"
+/** sum 及之后的几种对数值属性聚合，须同时给 property。 */
+export type EventMeasure =
+  | "count"
+  | "unique_users"
+  | "count_per_user"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "median"
+  | "p90"
+  | "p95"
 
 export type DslEvent = {
   name: string
   /** 单个大写字母，公式里靠它引用。 */
   alias: string
   measure?: EventMeasure
+  /** 数值聚合的对象；缺失与非数字的取值跳过，不当成 0。 */
+  property?: string
   filters?: EventFilter[]
 }
 
 export type DslGroupBy = {
-  kind: "property" | "platform" | "region" | "event"
+  kind: "property" | "platform" | "region" | "event" | "app_version"
   /** kind 为 property 时必填。 */
   key?: string
 }
@@ -1146,7 +1165,12 @@ export type EventQuery = EventRangeOptions & {
   filters?: EventFilter[]
   /** 跨事件运算，例如 "A / B * 100"。只认别名、数字与 + - * / ( )。 */
   formula?: string
+  /** breakdown 必填；timeseries 给了就把第一个事件拆成多条序列，此时不支持公式。 */
   group_by?: DslGroupBy
+  /** 只看这个应用版本上报的事件。 */
+  app_version?: string
+  /** 以这个属性里的日期（YYYY-MM-DD）为准而不是上报时间，只支持按天。 */
+  date_property?: string
   granularity?: "hour" | "day"
   limit?: number
 }

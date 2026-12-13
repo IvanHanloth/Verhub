@@ -17,6 +17,8 @@ import { StackedTrendChart, TrendLineChart } from "@/components/analytics/trend-
 import {
   EVENT_MEASURE_LABELS,
   createDashboardCard,
+  isAdditive,
+  isNumericMeasure,
   runEventQuery,
   type DslEvent,
   type EventFilter,
@@ -27,7 +29,13 @@ import {
   type Granularity,
 } from "@/lib/events-api"
 
-import { EventPicker, FilterEditor, fieldClass, useEventDefinitions } from "./event-controls"
+import {
+  EventPicker,
+  FilterEditor,
+  TextField,
+  fieldClass,
+  useEventDefinitions,
+} from "./event-controls"
 import { EmptyHint, EventsShell, ErrorBanner, NoEventsHint } from "./events-shell"
 
 /** 别名取单个大写字母，与后端 DSL 的约定一致；上限 6 个。 */
@@ -43,6 +51,7 @@ const GROUP_BY_KINDS = [
   { value: "event", label: "事件" },
   { value: "platform", label: "平台" },
   { value: "region", label: "地区" },
+  { value: "app_version", label: "应用版本" },
   { value: "property", label: "自定义属性" },
 ] as const
 
@@ -71,7 +80,12 @@ export function QueryBuilder() {
   )
 }
 
-type EventDraft = { name: string; measure: EventMeasure; filters: EventFilter[] }
+type EventDraft = {
+  name: string
+  measure: EventMeasure
+  property: string
+  filters: EventFilter[]
+}
 
 function BuilderBody({
   projectKey,
@@ -97,7 +111,15 @@ function BuilderBody({
   const [groupByKind, setGroupByKind] =
     React.useState<(typeof GROUP_BY_KINDS)[number]["value"]>("event")
   const [groupByKey, setGroupByKey] = React.useState("")
-  const [result, setResult] = React.useState<EventQueryResponse | null>(null)
+  // 趋势默认不拆分；与分布的维度分开记，来回切类型时互不影响。
+  const [splitTrend, setSplitTrend] = React.useState(false)
+  const [appVersion, setAppVersion] = React.useState("")
+  const [dateProperty, setDateProperty] = React.useState("")
+  // 结果连同产出它的查询一起存：表单改了但还没重跑时，图表仍按旧查询解释。
+  const [result, setResult] = React.useState<{
+    query: EventQuery
+    response: EventQueryResponse
+  } | null>(null)
   const [running, setRunning] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -105,20 +127,27 @@ function BuilderBody({
 
   React.useEffect(() => {
     if (events.length === 0 && definitions.length > 0) {
-      setEvents([{ name: definitions[0]!.name, measure: "count", filters: [] }])
+      setEvents([{ name: definitions[0]!.name, measure: "count", property: "", filters: [] }])
     }
   }, [definitions, events.length])
+
+  const grouped = type === "breakdown" || (type === "timeseries" && splitTrend)
+  // 拆分的趋势不支持公式，按事件分组的分布也代入不了。
+  const formulaUsable =
+    !(type === "timeseries" && splitTrend) && !(grouped && groupByKind === "event")
 
   const buildQuery = (): EventQuery => ({
     ...range,
     type,
-    granularity,
+    // 属性里只有日期没有钟点，只能按天。
+    granularity: dateProperty.trim() ? "day" : granularity,
     events: events
       .filter((event) => event.name)
       .map<DslEvent>((event, index) => ({
         name: event.name,
         alias: ALIASES[index]!,
         measure: event.measure,
+        ...(isNumericMeasure(event.measure) ? { property: event.property.trim() } : {}),
         ...(event.filters.some((f) => f.property)
           ? { filters: event.filters.filter((f) => f.property) }
           : {}),
@@ -126,8 +155,10 @@ function BuilderBody({
     ...(globalFilters.some((f) => f.property)
       ? { filters: globalFilters.filter((f) => f.property) }
       : {}),
-    ...(formula.trim() ? { formula: formula.trim() } : {}),
-    ...(type === "breakdown"
+    ...(formulaUsable && formula.trim() ? { formula: formula.trim() } : {}),
+    ...(appVersion.trim() ? { app_version: appVersion.trim() } : {}),
+    ...(dateProperty.trim() ? { date_property: dateProperty.trim() } : {}),
+    ...(grouped
       ? {
           group_by: {
             kind: groupByKind,
@@ -142,7 +173,8 @@ function BuilderBody({
     setError(null)
     setNotice(null)
     try {
-      setResult(await runEventQuery(projectKey, buildQuery()))
+      const query = buildQuery()
+      setResult({ query, response: await runEventQuery(projectKey, query) })
     } catch (cause: unknown) {
       setError(getErrorMessage(cause, "查询执行失败"))
     } finally {
@@ -227,6 +259,15 @@ function BuilderBody({
                     </option>
                   ))}
                 </select>
+                {isNumericMeasure(event.measure) ? (
+                  <input
+                    value={event.property}
+                    onChange={(e) => updateEvent(index, { property: e.target.value })}
+                    placeholder="数值属性，如 duration"
+                    aria-label={`事件 ${ALIASES[index]} 的数值属性`}
+                    className={`${fieldClass} w-44`}
+                  />
+                ) : null}
                 {events.length > 1 ? (
                   <Button
                     variant="ghost"
@@ -254,7 +295,7 @@ function BuilderBody({
             onClick={() =>
               setEvents([
                 ...events,
-                { name: definitions[0]?.name ?? "", measure: "count", filters: [] },
+                { name: definitions[0]?.name ?? "", measure: "count", property: "", filters: [] },
               ])
             }
           >
@@ -269,7 +310,32 @@ function BuilderBody({
           label="全局条件（与各事件自己的条件取交集）"
         />
 
-        {type === "breakdown" ? (
+        <div className="flex flex-wrap items-end gap-3">
+          <TextField
+            label="应用版本"
+            value={appVersion}
+            onChange={setAppVersion}
+            placeholder="不限，如 4.0.0"
+          />
+          <TextField
+            label="日期属性"
+            value={dateProperty}
+            onChange={setDateProperty}
+            placeholder="留空用上报时间"
+          />
+          {type === "timeseries" ? (
+            <label className="flex items-center gap-2 py-1.5 text-sm">
+              <input
+                type="checkbox"
+                checked={splitTrend}
+                onChange={(event) => setSplitTrend(event.target.checked)}
+              />
+              按维度拆分（只算事件 A）
+            </label>
+          ) : null}
+        </div>
+
+        {grouped ? (
           <div className="flex flex-wrap items-end gap-3">
             <label className="space-y-1">
               <span className="block text-xs text-slate-500 dark:text-slate-400">分组维度</span>
@@ -308,7 +374,12 @@ function BuilderBody({
           <input
             value={formula}
             onChange={(event) => setFormula(event.target.value)}
-            placeholder="留空则各事件分别成一条序列"
+            disabled={!formulaUsable}
+            placeholder={
+              formulaUsable
+                ? "留空则各事件分别成一条序列"
+                : "按维度拆分趋势或按事件分组时不支持公式"
+            }
             className={`${fieldClass} w-full font-mono`}
           />
         </label>
@@ -328,7 +399,7 @@ function BuilderBody({
       {result ? (
         <AdminCard className="space-y-3">
           <h2 className="text-sm font-medium">查询结果</h2>
-          <QueryResultView result={result} granularity={granularity} />
+          <QueryResultView result={result.response} query={result.query} />
         </AdminCard>
       ) : (
         <EmptyHint>配置好之后点「执行查询」。</EmptyHint>
@@ -340,11 +411,14 @@ function BuilderBody({
 /** 结果的形状随 type 变化，渲染分支集中在这里，供构建器与看板卡片共用。 */
 export function QueryResultView({
   result,
-  granularity,
+  query,
 }: {
   result: EventQueryResponse
-  granularity: Granularity
+  query: EventQuery
 }) {
+  const granularity = query.granularity ?? "day"
+  const additive = isAdditive(query)
+
   if (result.type === "value") {
     return (
       <div className="space-y-2">
@@ -383,6 +457,7 @@ export function QueryResultView({
           total={result.total ?? 0}
           categoryHeader="分组"
           measureHeader="数值"
+          showShare={additive}
         />
       </div>
     )
@@ -401,5 +476,7 @@ export function QueryResultView({
       />
     )
   }
-  return <StackedTrendChart series={series} granularity={granularity} naming="raw" />
+  return (
+    <StackedTrendChart series={series} granularity={granularity} naming="raw" stacked={additive} />
+  )
 }

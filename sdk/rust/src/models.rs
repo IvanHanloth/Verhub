@@ -1461,6 +1461,9 @@ pub struct FunnelInput {
     /// 从**第一步**算起的转化窗口（秒），不是相邻两步之间。默认 7 天。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_seconds: Option<i64>,
+    /// 只把这个应用版本的用户纳入漏斗；之后的步骤不限版本。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
     #[serde(flatten)]
     pub range: EventRangeOptions,
 }
@@ -1496,6 +1499,12 @@ pub struct RetentionInput {
     pub period: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub periods: Option<i64>,
+    /// 只把这个应用版本的用户纳入队列；之后的回访不限版本。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    /// 以这个属性里的日期（`YYYY-MM-DD`）为准，而不是上报时间。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date_property: Option<String>,
     #[serde(flatten)]
     pub range: EventRangeOptions,
 }
@@ -1561,6 +1570,28 @@ pub struct PathsResponse {
     pub data: Vec<PathEdge>,
 }
 
+/// 指标 DSL 的一个时间点。与 [`EventTimeseriesPoint`] 的区别是取值可以是小数：
+/// 平均值、分位数与公式结果都不是整数。
+#[derive(Debug, Clone, Deserialize)]
+pub struct MetricPoint {
+    pub bucket: i64,
+    pub count: f64,
+}
+
+/// 指标 DSL 的一条序列。`key` 是事件别名、`formula` 或分组维度的取值。
+#[derive(Debug, Clone, Deserialize)]
+pub struct MetricSeries {
+    pub key: String,
+    pub data: Vec<MetricPoint>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MetricBucket {
+    pub key: String,
+    pub label: String,
+    pub count: f64,
+}
+
 /// 形状随 `type` 变化：timeseries 给 `series`，breakdown 给 `total` 与 `buckets`，
 /// value 给 `values` 与 `result`。
 #[derive(Debug, Clone, Deserialize)]
@@ -1569,9 +1600,9 @@ pub struct EventQueryResponse {
     pub end_time: i64,
     #[serde(rename = "type")]
     pub query_type: String,
-    pub series: Option<Vec<EventSeries>>,
-    pub total: Option<i64>,
-    pub buckets: Option<Vec<EventCountBucket>>,
+    pub series: Option<Vec<MetricSeries>>,
+    pub total: Option<f64>,
+    pub buckets: Option<Vec<MetricBucket>>,
     /// 各别名的度量值。
     pub values: Option<JsonObject>,
     /// 公式求值结果；没有公式时取第一个事件的度量值。

@@ -1325,6 +1325,7 @@ class AdminApi:
         *,
         steps: List[FunnelStep],
         window_seconds: Any = UNSET,
+        app_version: Any = UNSET,
         start_time: Any = UNSET,
         end_time: Any = UNSET,
         tz_offset_minutes: Any = UNSET,
@@ -1337,6 +1338,7 @@ class AdminApi:
 
         :param steps: 2 到 8 个步骤，每步至少给 ``event_name``
         :param window_seconds: 从第一步算起的转化窗口（秒），默认 7 天
+        :param app_version: 只把这个应用版本的用户纳入漏斗；之后的步骤不限版本
         :param start_time: 统计区间起点（Unix 秒），省略则最近 7 天
         :param end_time: 统计区间终点（Unix 秒）
         :param tz_offset_minutes: 相对 UTC 的分钟偏移
@@ -1350,6 +1352,7 @@ class AdminApi:
                 {
                     "steps": steps,
                     "window_seconds": window_seconds,
+                    "app_version": app_version,
                     "start_time": start_time,
                     "end_time": end_time,
                     "tz_offset_minutes": tz_offset_minutes,
@@ -1365,6 +1368,8 @@ class AdminApi:
         return_event: Any = UNSET,
         period: Any = UNSET,
         periods: Any = UNSET,
+        app_version: Any = UNSET,
+        date_property: Any = UNSET,
         start_time: Any = UNSET,
         end_time: Any = UNSET,
         tz_offset_minutes: Any = UNSET,
@@ -1376,6 +1381,8 @@ class AdminApi:
         :param return_event: 判定「回来了」的事件；省略则任意事件都算回访
         :param period: ``"day"`` 或 ``"week"``
         :param periods: 观察多少个周期
+        :param app_version: 只把这个应用版本的用户纳入队列；之后的回访不限版本
+        :param date_property: 以这个属性里的日期（YYYY-MM-DD）为准，而不是上报时间
         :param start_time: 统计区间起点（Unix 秒），省略则最近 7 天
         :param end_time: 统计区间终点（Unix 秒）
         :param tz_offset_minutes: 相对 UTC 的分钟偏移
@@ -1391,6 +1398,8 @@ class AdminApi:
                     "return_event": return_event,
                     "period": period,
                     "periods": periods,
+                    "app_version": app_version,
+                    "date_property": date_property,
                     "start_time": start_time,
                     "end_time": end_time,
                     "tz_offset_minutes": tz_offset_minutes,

@@ -16,7 +16,13 @@ import {
   type FunnelStep,
 } from "@/lib/events-api"
 
-import { EventPicker, FilterEditor, fieldClass, useEventDefinitions } from "./event-controls"
+import {
+  EventPicker,
+  FilterEditor,
+  TextField,
+  fieldClass,
+  useEventDefinitions,
+} from "./event-controls"
 import { EmptyHint, EventsShell, ErrorBanner, NoEventsHint } from "./events-shell"
 
 /** 与后端 MAX_FUNNEL_STEPS 保持一致。 */
@@ -67,6 +73,7 @@ function FunnelBody({
   )
   const [steps, setSteps] = React.useState<StepDraft[]>([])
   const [windowSeconds, setWindowSeconds] = React.useState(7 * 86400)
+  const [appVersion, setAppVersion] = React.useState("")
   const [result, setResult] = React.useState<FunnelResponse | null>(null)
   const [running, setRunning] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -96,7 +103,12 @@ function FunnelBody({
         ...(step.filters.length ? { filters: step.filters.filter((f) => f.property) } : {}),
       }))
       setResult(
-        await getFunnel(projectKey, { ...range, steps: payload, window_seconds: windowSeconds }),
+        await getFunnel(projectKey, {
+          ...range,
+          steps: payload,
+          window_seconds: windowSeconds,
+          ...(appVersion.trim() ? { app_version: appVersion.trim() } : {}),
+        }),
       )
     } catch (cause: unknown) {
       setError(getErrorMessage(cause, "漏斗计算失败"))
@@ -185,6 +197,13 @@ function FunnelBody({
               ))}
             </select>
           </label>
+
+          <TextField
+            label="进入漏斗时的版本"
+            value={appVersion}
+            onChange={setAppVersion}
+            placeholder="不限，如 4.0.0"
+          />
 
           <Button onClick={() => void run()} disabled={running || steps.length < 2}>
             {running ? <Loader2 className="size-4 animate-spin" /> : null}

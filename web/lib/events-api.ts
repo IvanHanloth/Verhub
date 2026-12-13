@@ -197,12 +197,46 @@ export type PathsResponse = {
   data: PathEdge[]
 }
 
-export type EventMeasure = "count" | "unique_users" | "count_per_user"
+/** sum 及之后的几种对数值属性聚合，须同时给 property。 */
+export type EventMeasure =
+  | "count"
+  | "unique_users"
+  | "count_per_user"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "median"
+  | "p90"
+  | "p95"
 
 export const EVENT_MEASURE_LABELS: Record<EventMeasure, string> = {
   count: "事件数",
   unique_users: "独立用户数",
   count_per_user: "人均次数",
+  sum: "属性求和",
+  avg: "属性平均值",
+  min: "属性最小值",
+  max: "属性最大值",
+  median: "属性中位数",
+  p90: "属性 P90",
+  p95: "属性 P95",
+}
+
+/** 需要指定数值属性的度量。 */
+export function isNumericMeasure(measure: EventMeasure | undefined): boolean {
+  return !["count", "unique_users", "count_per_user", undefined].includes(measure)
+}
+
+/**
+ * 各分组的结果能不能相加。不能加的不画堆叠、不算占比：两个版本的平均时长叠在
+ * 一起没有意义。公式多半是比率，一律按不可加处理。
+ */
+export function isAdditive(query: Pick<EventQuery, "events" | "formula">): boolean {
+  return (
+    !query.formula &&
+    query.events.every((event) => ["count", "sum", undefined].includes(event.measure))
+  )
 }
 
 export type DslEvent = {
@@ -210,11 +244,13 @@ export type DslEvent = {
   /** 单个大写字母，公式里靠它引用。 */
   alias: string
   measure?: EventMeasure
+  /** 数值聚合的对象；缺失与非数字的取值跳过，不当成 0。 */
+  property?: string
   filters?: EventFilter[]
 }
 
 export type DslGroupBy = {
-  kind: "property" | "platform" | "region" | "event"
+  kind: "property" | "platform" | "region" | "event" | "app_version"
   /** kind 为 property 时必填。 */
   key?: string
 }
@@ -227,7 +263,12 @@ export type EventQuery = EventRange & {
   filters?: EventFilter[]
   /** 跨事件运算，例如 "A / B * 100"。只认别名、数字与 + - * / ( )。 */
   formula?: string
+  /** breakdown 必填；timeseries 给了就把第一个事件拆成多条序列，此时不支持公式。 */
   group_by?: DslGroupBy
+  /** 只看这个应用版本上报的事件。 */
+  app_version?: string
+  /** 以这个属性里的日期（YYYY-MM-DD）为准而不是上报时间，只支持按天。 */
+  date_property?: string
   granularity?: Granularity
   limit?: number
 }
@@ -368,7 +409,7 @@ export async function getEventHeatmap(
 
 export async function getFunnel(
   projectKey: string,
-  body: EventRange & { steps: FunnelStep[]; window_seconds?: number },
+  body: EventRange & { steps: FunnelStep[]; window_seconds?: number; app_version?: string },
   signal?: AbortSignal,
 ): Promise<FunnelResponse> {
   return requestJson<FunnelResponse>(`/admin/projects/${projectKey}/events/analysis/funnel`, {
@@ -386,6 +427,8 @@ export async function getRetention(
     return_event?: string
     period?: "day" | "week"
     periods?: number
+    app_version?: string
+    date_property?: string
   },
   signal?: AbortSignal,
 ): Promise<RetentionResponse> {

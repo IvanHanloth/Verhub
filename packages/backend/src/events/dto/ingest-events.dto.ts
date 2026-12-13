@@ -14,6 +14,7 @@ import {
 } from "class-validator"
 
 import { DEFAULT_EVENT_BATCH_MAX } from "../event-config"
+import { MAX_APP_VERSION_LENGTH } from "../app-version"
 import { MAX_EVENT_NAME_LENGTH } from "../event-name"
 
 /** 标识符长度上限。UUID 是 36 字符，留出余量给接入方自带的业务标识。 */
@@ -79,6 +80,12 @@ export class IngestEventsDto {
   @IsOptional()
   @IsString()
   platform_version?: string
+
+  /** 应用自身的版本。省略时从 SDK 的 User-Agent 里取，见 events/app-version.ts。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(MAX_APP_VERSION_LENGTH)
+  app_version?: string
 }
 
 /** 数据主体权利端点的入参：只认标识本身，不接受任何模糊匹配。 */

@@ -8,6 +8,7 @@ import { nowSeconds } from "../common/utils"
 import { toDayBucket, toHourBucket } from "../stats/bucket-utils"
 import { UNKNOWN_REGION } from "../stats/request-stats.service"
 import type { ClientOrigin } from "../geo/client-origin.service"
+import { resolveAppVersion } from "./app-version"
 import { clampOccurredAt, correctClockSkew } from "./event-config"
 import { normalizeEventName } from "./event-name"
 import { sanitizeEventProperties } from "./event-properties"
@@ -137,6 +138,7 @@ export class EventsIngestService {
       city: origin.city,
       platform: origin.platform,
       platformVersion: origin.platformVersion,
+      appVersion: resolveAppVersion(dto.app_version, origin.userAgent),
     }))
 
     const created = await this.prisma.eventRecord.createMany({ data: rows, skipDuplicates: true })
@@ -184,6 +186,7 @@ export class EventsIngestService {
         city: true,
         platform: true,
         platformVersion: true,
+        appVersion: true,
       },
     })
 
@@ -205,6 +208,7 @@ export class EventsIngestService {
         city: record.city,
         platform: record.platform,
         platform_version: record.platformVersion,
+        app_version: record.appVersion,
       })),
     }
   }

@@ -156,7 +156,8 @@ client.public.revokeConsent()
 - GET / HEAD 在连接失败与 502/503/504 时默认自动重试 3 次；其余方法不重放。用
   `retries` 调整，传 `0` 关闭
 - 支持 `timeoutMs`、`retries`、`headers`、`fetch`、`appIdentifier`、`logger` 等可选项。
-  `appIdentifier` 追加到默认 UA 之后（仅服务端运行时有效，浏览器禁改 UA）
+  `appIdentifier` 写成 `MyApp/1.2`，版本部分随事件上报，供后台按版本对比；它还会追加到
+  默认 UA 之后（仅服务端运行时有效，浏览器禁改 UA）
 
 ```js
 try {

@@ -12537,7 +12537,7 @@ export const openApiDocument: OpenApiDocument = {
             type: "string",
             maxLength: 64,
             description:
-              "应用自身的版本，供「按版本对比」。省略时从 SDK 的 User-Agent 里取应用标识 （如 `verhub-sdk-rust/0.2.9 MyApp/1.2` 得到 1.2）；浏览器里脚本改不了 User-Agent，需要这一维就显式给。\n",
+              "应用自身的版本，供「按版本对比」。省略时从 SDK 的 User-Agent 里取应用标识 （如 `verhub-sdk-rust/0.2.9 MyApp/1.2` 得到 1.2），兼容不带本字段的旧版 SDK。新版 SDK 会自动带上应用标识里的版本。\n",
           },
         },
       },

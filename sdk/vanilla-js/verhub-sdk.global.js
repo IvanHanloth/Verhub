@@ -324,6 +324,19 @@ function normalizeBaseUrl(baseUrl) {
   return normalized
 }
 
+/**
+ * 从应用标识（`MyApp/1.2`）里取版本，随事件上报供「按版本对比」；没带版本返回 null。
+ *
+ * 四个语言的 SDK 与服务端（packages/backend/src/events/app-version.ts）同一条规则。
+ *
+ * @param {string} appIdentifier 应用标识
+ * @returns {string | null}
+ */
+function appVersionOf(appIdentifier) {
+  const match = /^[^/]+\/v?([0-9A-Za-z][0-9A-Za-z.+_-]{0,63})( |$)/.exec(appIdentifier)
+  return match ? match[1] : null
+}
+
 /** 底层 HTTP 客户端，两个命名空间共用一份连接、凭据与来源声明。 */
 class HttpClient {
   /**
@@ -342,7 +355,8 @@ class HttpClient {
    *   logger?: (event: {method: string, url: string, status?: number, attempt: number}) => void,
    * }} options 客户端配置。sendClientTime 默认 true，即每个请求带上
    *   x-verhub-client-time（设备本地时间与 UTC 偏移），供服务端按用户当地时间
-   *   统计、校正设备时钟偏差；传 false 则不发。
+   *   统计、校正设备时钟偏差；传 false 则不发。appIdentifier 形如 `MyApp/1.2`，
+   *   版本部分随事件上报，供后台「按版本对比」，浏览器里同样有效。
    */
   constructor(options) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl)
@@ -358,6 +372,7 @@ class HttpClient {
     this.userAgent = hostOsName()
       ? `verhub-sdk-js/${VERHUB_SDK_VERSION}${appId ? ` ${appId}` : ""}`
       : null
+    this.appVersion = appVersionOf(appId)
 
     this.platform = headerSafe(options.platform === undefined ? detectPlatform() : options.platform)
 
@@ -1414,12 +1429,17 @@ class PublicApi {
   /**
    * 直接发一批事件，绕过本地队列。常规入口是 track()。
    *
-   * @param {{distinct_id: string, session_id?: string, events: Array<object>}} payload 单批上限 50
+   * @param {{distinct_id: string, session_id?: string, app_version?: string, events: Array<object>}} payload
+   *   单批上限 50；app_version 省略时取 appIdentifier 里的版本
    */
   ingestEvents(payload) {
     return this.http.request("POST", "/public/{projectKey}/events", {
       pathParams: { projectKey: this.http.requireProjectKey() },
-      body: compact(Object.assign({}, payload)),
+      body: compact(
+        Object.assign({}, payload, {
+          app_version: payload.app_version || this.http.appVersion || undefined,
+        }),
+      ),
     })
   }
 
@@ -1468,6 +1488,7 @@ class PublicApi {
       Object.assign({}, payload, {
         platform: this.http.platform || undefined,
         platform_version: this.http.platformVersion || undefined,
+        app_version: this.http.appVersion || undefined,
       }),
     )
 

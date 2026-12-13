@@ -295,11 +295,13 @@ export class PublicApi {
   /**
    * 直接发一批事件，绕过本地队列。常规入口是 {@link PublicApi.track}。
    *
-   * @param payload 匿名标识、可选会话与事件数组（单批上限 50）
+   * @param payload 匿名标识、可选会话与事件数组（单批上限 50）；`app_version` 省略时
+   *   取 `appIdentifier` 里的版本
    */
   ingestEvents(payload: {
     distinct_id: string
     session_id?: string
+    app_version?: string
     events: Array<{
       event_id: string
       name: string
@@ -309,7 +311,10 @@ export class PublicApi {
   }): Promise<IngestEventsResponse> {
     return this.http.request("POST", "/public/{projectKey}/events", {
       pathParams: { projectKey: this.http.requireProjectKey() },
-      body: compact({ ...payload }),
+      body: compact({
+        ...payload,
+        app_version: payload.app_version ?? this.http.getAppVersion() ?? undefined,
+      }),
     })
   }
 
@@ -365,6 +370,7 @@ export class PublicApi {
       ...payload,
       platform: this.http.getPlatform() ?? undefined,
       platform_version: this.http.getPlatformVersion() ?? undefined,
+      app_version: this.http.getAppVersion() ?? undefined,
     })
 
     try {

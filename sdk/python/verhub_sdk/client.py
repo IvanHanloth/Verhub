@@ -70,7 +70,8 @@ class VerhubClient:
             连接池上限；传入后由调用方负责关闭，``close()`` 不动它
         :param user_agent: 覆盖默认 User-Agent，会连带丢掉 SDK 版本信息
         :param app_identifier: 追加到默认 User-Agent 之后的应用标识（如
-            ``MyApp/1.2``），保留 SDK 版本又便于服务端统计
+            ``MyApp/1.2``），保留 SDK 版本又便于服务端统计；其中的版本随事件上报，
+            供后台「按版本对比」
         :param background_workers: :attr:`background` 线程池的大小；用不到后台调用
             时不会创建任何线程
         :param analytics: 事件采集配置，见 :mod:`verhub_sdk._analytics`。省略即启用

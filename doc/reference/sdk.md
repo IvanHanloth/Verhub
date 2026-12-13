@@ -391,7 +391,9 @@ match client.admin().list_projects().await {
   宽松些；TS/JS 基于 `fetch` 只有整体 `timeoutMs`。
 - **User-Agent**：`app_identifier`（TS/JS 为 `appIdentifier`，Rust 为
   `.app_identifier(...)`）会追加到默认 UA 之后，保留 SDK 版本又便于统计；浏览器
-  禁止脚本改写 UA，此项仅在服务端运行时生效。
+  禁止脚本改写 UA，这一半仅在服务端运行时生效。
+- **应用版本**：应用标识写成 `MyApp/1.2` 的形式，版本部分会随事件上报（`app_version`），
+  后台就能按版本对比，浏览器里同样有效。直接调 `ingest_events` 时也可以逐批指定。
 - **异步**：Rust 与 TS/JS 原生异步；Python 额外提供 `AsyncVerhubClient`，接口面与
   同步版一致（方法要 `await`），底层是原生 `httpx.AsyncClient`，真正的非阻塞 I/O。
 - **GUI（PySide6 等）**：Qt/tkinter 跑的是自己的事件循环，用不上 `await`。Python 同步

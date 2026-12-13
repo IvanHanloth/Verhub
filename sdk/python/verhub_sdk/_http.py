@@ -136,6 +136,22 @@ def detect_platform() -> str:
     return "others"
 
 
+_APP_VERSION = re.compile(r"[^/]+/v?([0-9A-Za-z][0-9A-Za-z.+_-]{0,63})(?: |\Z)")
+
+
+def app_version_of(app_identifier: Optional[str]) -> Optional[str]:
+    """
+    从应用标识（``MyApp/1.2``）里取版本，随事件上报供「按版本对比」。
+
+    四个语言的 SDK 与服务端（packages/backend/src/events/app-version.ts）同一条规则。
+
+    :param app_identifier: 应用标识
+    :return: 版本；没设标识或标识不带版本时为 ``None``
+    """
+    match = _APP_VERSION.match((app_identifier or "").strip())
+    return match.group(1) if match else None
+
+
 def detect_platform_version() -> str:
     """
     探测系统版本明细，用于填充 :data:`PLATFORM_VERSION_HEADER`。
@@ -276,7 +292,7 @@ class BaseHttpClient:
         :param timeout: 单次请求超时（秒）
         :param retries: GET / HEAD 在连接失败与 502/503/504 时的自动重试次数
         :param user_agent: 覆盖默认 User-Agent
-        :param app_identifier: 追加到默认 User-Agent 之后的应用标识
+        :param app_identifier: 追加到默认 User-Agent 之后的应用标识，其中的版本随事件上报
         :param analytics: 事件采集配置，见 :mod:`verhub_sdk._analytics`。省略即启用
             默认行为（设备级匿名标识 + 本地待发队列）；面向欧盟用户的接入方应当
             设置 ``require_consent=True``
@@ -294,6 +310,7 @@ class BaseHttpClient:
             self.user_agent = f"verhub-sdk-python/{VERHUB_SDK_VERSION}"
             if app_identifier:
                 self.user_agent = f"{self.user_agent} {app_identifier.strip()}"
+        self.app_version = app_version_of(app_identifier)
 
         self.platform = _header_safe(
             detect_platform() if isinstance(platform, UnsetType) else platform
@@ -344,7 +361,9 @@ class BaseHttpClient:
             "POST",
             "/public/{projectKey}/events",
             path_params={"projectKey": self.require_project_key()},
-            body=payload,
+            body=(
+                {**payload, "app_version": self.app_version} if self.app_version else payload
+            ),
         )
 
     def set_token(self, token: str) -> None:

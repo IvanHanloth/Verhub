@@ -238,6 +238,8 @@ VerhubClient(base_url, "verhub", app_identifier="MyApp/1.2")
 # UA: verhub-sdk-python/x.y.z MyApp/1.2
 ```
 
+标识里的版本还会随事件上报，供后台按版本对比。
+
 ## 事件采集
 
 ```python

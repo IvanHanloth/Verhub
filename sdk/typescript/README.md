@@ -173,6 +173,8 @@ new VerhubClient({ baseUrl, projectKey, appIdentifier: "MyApp/1.2" })
 // UA: verhub-sdk-js/x.y.z MyApp/1.2
 ```
 
+标识里的版本还会随事件上报，供后台按版本对比，浏览器里同样有效。
+
 ## 事件采集
 
 `track()` 入队即返回，不发起网络请求，也不阻塞调用方——埋点写在 UI 事件处理里，

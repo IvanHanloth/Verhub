@@ -179,6 +179,7 @@ let client = VerhubClient::builder(base_url)
 
 默认 UA 是 `verhub-sdk-rust/<版本>`。想加自家应用标识做统计，用
 `.app_identifier("MyApp/1.2")`（保留 SDK 版本）而非 `.user_agent(...)` 整体覆盖。
+标识里的版本还会随事件上报，供后台按版本对比。
 SDK 通过 `log` 门面在 `debug` 级打印每次请求的方法、URL 与状态码，接一个 `log`
 实现（如 `env_logger`）即可看到。
 

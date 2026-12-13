@@ -181,6 +181,25 @@ fn is_client_time_shape(value: &str) -> bool {
         })
 }
 
+/// 从应用标识（`MyApp/1.2`）里取版本，随事件上报供「按版本对比」。
+///
+/// 四个语言的 SDK 与服务端（packages/backend/src/events/app-version.ts）同一条规则。
+fn app_version_of(app_identifier: &str) -> Option<String> {
+    let (name, rest) = app_identifier.trim().split_once('/')?;
+    let token = rest.split(' ').next().unwrap_or_default();
+    let version = token
+        .strip_prefix('v')
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(token);
+    let valid = !name.is_empty()
+        && version.len() <= 64
+        && version.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".+_-".contains(c));
+    valid.then(|| version.to_string())
+}
+
 /// 两个命名空间共用的连接、凭据与来源声明。
 #[derive(Debug)]
 pub(crate) struct Inner {
@@ -192,6 +211,7 @@ pub(crate) struct Inner {
     token: RwLock<String>,
     platform: RwLock<Option<Platform>>,
     platform_version: RwLock<Option<String>>,
+    app_version: Option<String>,
     /// 事件队列。首次访问时才建，命名空间变化时丢弃重建。
     analytics: RwLock<Option<Arc<EventQueue>>>,
     analytics_options: AnalyticsOptions,
@@ -245,6 +265,11 @@ impl Inner {
 
     pub(crate) fn set_project_key(&self, project_key: impl Into<String>) {
         *write_lock(&self.project_key) = Some(project_key.into());
+    }
+
+    /// `app_identifier` 里的应用版本，随事件上报。
+    pub(crate) fn app_version(&self) -> Option<String> {
+        self.app_version.clone()
     }
 
     pub(crate) fn project_key(&self) -> Option<String> {
@@ -509,7 +534,8 @@ impl VerhubClientBuilder {
     }
 
     /// 追加到默认 User-Agent 之后的应用标识（如 `MyApp/1.2`），保留 SDK 版本又
-    /// 便于服务端统计；与 [`Self::user_agent`] 同时给时以后者为准。
+    /// 便于服务端统计；与 [`Self::user_agent`] 同时给时 UA 以后者为准。其中的版本
+    /// 随事件上报，供后台「按版本对比」。
     pub fn app_identifier(mut self, app_identifier: impl Into<String>) -> Self {
         self.app_identifier = Some(app_identifier.into());
         self
@@ -589,6 +615,7 @@ impl VerhubClientBuilder {
             analytics_options: self.analytics,
             platform: RwLock::new(platform),
             platform_version: RwLock::new(platform_version),
+            app_version: self.app_identifier.as_deref().and_then(app_version_of),
         })
     }
 }
@@ -607,6 +634,18 @@ mod tests {
             HeaderValue::from_str(&cleaned).is_ok(),
             "清洗后必须能进请求头，否则这个头会被静默丢掉"
         );
+    }
+
+    #[test]
+    fn app_version_comes_from_the_app_identifier() {
+        assert_eq!(app_version_of("MyApp/1.2").as_deref(), Some("1.2"));
+        assert_eq!(
+            app_version_of(" My App/v4.0.0-beta.1 (x64) ").as_deref(),
+            Some("4.0.0-beta.1")
+        );
+        for without in ["", "MyApp", "MyApp/", "/1.2", "MyApp/版本"] {
+            assert_eq!(app_version_of(without), None, "{without}");
+        }
     }
 
     #[test]

@@ -101,6 +101,9 @@ pub struct EventBatch {
     pub distinct_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// 应用版本；`None` 时由客户端填上 `app_identifier` 里的版本。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
     pub events: Vec<QueuedEvent>,
 }
 
@@ -544,6 +547,7 @@ impl EventQueue {
         Some(EventBatch {
             distinct_id,
             session_id: state.session_id.clone(),
+            app_version: None,
             events: state.queue[..size].to_vec(),
         })
     }

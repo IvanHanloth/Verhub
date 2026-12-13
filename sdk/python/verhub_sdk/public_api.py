@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from ._http import BaseHttpClient, compact
-from ._unset import UNSET
+from ._unset import UNSET, UnsetType
 from .errors import VerhubError
 from .models import (
     AnnouncementItem,
@@ -414,6 +414,7 @@ class PublicApi:
         distinct_id: str,
         events: list,
         session_id: Any = UNSET,
+        app_version: Any = UNSET,
     ) -> IngestEventsResponse:
         """
         直接发一批事件，绕过本地队列。常规入口是 :meth:`track`。
@@ -421,6 +422,7 @@ class PublicApi:
         :param distinct_id: 匿名标识
         :param events: 事件数组，单批上限 50，每条须带 ``event_id`` 与 ``name``
         :param session_id: 会话标识
+        :param app_version: 应用版本；省略则取 ``app_identifier`` 里的版本
         :return: 逐条回执
         """
         return self._http.request(
@@ -428,7 +430,16 @@ class PublicApi:
             "/public/{projectKey}/events",
             path_params={"projectKey": self._http.require_project_key()},
             body=compact(
-                {"distinct_id": distinct_id, "session_id": session_id, "events": events}
+                {
+                    "distinct_id": distinct_id,
+                    "session_id": session_id,
+                    "app_version": (
+                        self._http.app_version or UNSET
+                        if isinstance(app_version, UnsetType)
+                        else app_version
+                    ),
+                    "events": events,
+                }
             ),
         )
 

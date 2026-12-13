@@ -122,6 +122,7 @@ async fn sent_by_default_on_public_admin_and_event_ingest() {
         .ingest_events(&EventBatch {
             distinct_id: "d".into(),
             session_id: None,
+            app_version: None,
             events: Vec::new(),
         })
         .await

@@ -116,7 +116,10 @@ export type VerhubClientOptions = {
   fetch?: typeof globalThis.fetch
   /** 附加到每个请求上的头。 */
   headers?: Record<string, string>
-  /** 追加到默认 User-Agent 之后的应用标识（如 `MyApp/1.2`），仅服务端运行时生效。 */
+  /**
+   * 应用标识，形如 `MyApp/1.2`。版本部分随事件上报，供后台「按版本对比」；服务端
+   * 运行时还会追加到默认 User-Agent 之后（浏览器禁止脚本改写 UA）。
+   */
   appIdentifier?: string
   /** 调试日志钩子；默认不打日志，传入后每次请求/响应回调一次。 */
   logger?: (event: VerhubLogEvent) => void
@@ -299,6 +302,18 @@ export type RequestOptions = {
   auth?: boolean
 }
 
+/**
+ * 从应用标识（`MyApp/1.2`）里取版本，随事件上报供「按版本对比」；没带版本返回 null。
+ *
+ * 四个语言的 SDK 与服务端（packages/backend/src/events/app-version.ts）同一条规则。
+ */
+export function appVersionOf(appIdentifier: string | undefined): string | null {
+  return (
+    /^[^/]+\/v?([0-9A-Za-z][0-9A-Za-z.+_-]{0,63})( |$)/.exec(appIdentifier?.trim() ?? "")?.[1] ??
+    null
+  )
+}
+
 /** 底层 HTTP 客户端，两个命名空间共用一份连接、凭据与来源声明。 */
 export class HttpClient {
   private baseUrl: string
@@ -310,6 +325,7 @@ export class HttpClient {
   private readonly timeoutMs: number
   private readonly retries: number
   private readonly userAgent: string | null
+  private readonly appVersion: string | null
   private readonly fetcher: typeof globalThis.fetch
   private readonly extraHeaders: Record<string, string>
   private readonly logger?: (event: VerhubLogEvent) => void
@@ -331,6 +347,7 @@ export class HttpClient {
     this.userAgent = hostOsName()
       ? `verhub-sdk-js/${VERHUB_SDK_VERSION}${appId ? ` ${appId}` : ""}`
       : null
+    this.appVersion = appVersionOf(appId)
 
     this.platform = options.platform === undefined ? detectPlatform() : options.platform
 
@@ -409,6 +426,11 @@ export class HttpClient {
   /** 当前的系统版本明细；未声明时为 null。 */
   getPlatformVersion(): string | null {
     return this.platformVersion
+  }
+
+  /** 应用标识里的版本；没设标识或标识不带版本时为 null。 */
+  getAppVersion(): string | null {
+    return this.appVersion
   }
 
   /**

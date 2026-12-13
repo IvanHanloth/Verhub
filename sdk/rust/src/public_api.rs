@@ -276,7 +276,8 @@ impl PublicApi<'_> {
             None => return Ok(()),
         };
 
-        while let Some(batch) = queue.take_batch() {
+        while let Some(mut batch) = queue.take_batch() {
+            batch.app_version = self.inner.app_version();
             let sent = batch.events.len();
             let result: Result<IngestEventsResponse> = self
                 .inner
@@ -378,12 +379,16 @@ impl PublicApi<'_> {
     /// 直接发一批事件，绕过本地队列。常规入口是 [`PublicApi::track`]。
     pub async fn ingest_events(&self, batch: &EventBatch) -> Result<IngestEventsResponse> {
         let key = self.inner.require_project_key()?;
+        let mut batch = batch.clone();
+        if batch.app_version.is_none() {
+            batch.app_version = self.inner.app_version();
+        }
         self.inner
             .request(
                 Method::POST,
                 &format!("/public/{}/events", segment(&key)),
                 &[],
-                Some(batch),
+                Some(&batch),
                 false,
             )
             .await

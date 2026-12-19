@@ -50,108 +50,85 @@ describe("toHourBucket", () => {
   })
 })
 
+function createBufferMock() {
+  return { addRequest: jest.fn(), addClientVersion: jest.fn(), addPlatformVersion: jest.fn() }
+}
+
+function createService(
+  prisma: ReturnType<typeof createPrismaMock>,
+  geo = createGeoMock(),
+  buffer = createBufferMock(),
+) {
+  return new RequestStatsService(prisma as never, geo as never, buffer as never)
+}
+
 describe("RequestStatsService.recordRequest", () => {
-  it("normalizes the project key and buckets the timestamp by hour", async () => {
+  async function record(
+    input: Partial<Parameters<RequestStatsService["recordRequest"]>[0]>,
+    geo = createGeoMock(),
+  ) {
     const prisma = createPrismaMock()
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
-
-    await service.recordRequest({
-      projectKey: "  VerHub ",
-      endpoint: PublicEndpoint.VERSION_CHECK_UPDATE,
-      platform: Platform.ANDROID,
-      occurredAt: 1784191655,
-    })
-
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1)
-    // Tagged-template call: values follow the template strings array.
-    const values = prisma.$executeRaw.mock.calls[0]!.slice(1)
-    expect(values).toContain("verhub")
-    expect(values).toContain(1784188800)
-    expect(values).toContain(PublicEndpoint.VERSION_CHECK_UPDATE)
-    expect(values).toContain(Platform.ANDROID)
-    expect(values).toContain("UNKNOWN")
-  })
-
-  it("records the country resolved from the caller's address", async () => {
-    const prisma = createPrismaMock()
-    const geo = createGeoMock("JP")
-    const service = new RequestStatsService(prisma as never, geo as never)
-
-    await service.recordRequest({
+    const buffer = createBufferMock()
+    await createService(prisma, geo, buffer).recordRequest({
       projectKey: "verhub",
       endpoint: PublicEndpoint.VERSION_LATEST,
       platform: Platform.IOS,
-      ip: "203.0.113.9",
+      ...input,
     })
+    expect(buffer.addRequest).toHaveBeenCalledTimes(1)
+    return buffer.addRequest.mock.calls[0]![0] as Record<string, unknown>
+  }
+
+  it("normalizes the project key and buckets the timestamp by hour", async () => {
+    await expect(record({ projectKey: "  VerHub ", occurredAt: 1784191655 })).resolves.toEqual({
+      projectKey: "verhub",
+      endpoint: PublicEndpoint.VERSION_LATEST,
+      hourBucket: 1784188800,
+      platform: Platform.IOS,
+      region: "UNKNOWN",
+      // 空串而不是 NULL：唯一键视 NULL 互异，会让自增变成不断插新行。
+      regionCode: "",
+      cityCode: "",
+      tzOffset: UNKNOWN_TZ_OFFSET,
+    })
+  })
+
+  it("records the region resolved from the caller's address", async () => {
+    const geo = createGeoMock("CN", { regionCode: "210000", cityCode: "210200" })
+
+    const row = await record({ ip: "203.0.113.9", tzOffset: 480 }, geo)
 
     expect(geo.resolve).toHaveBeenCalledWith("203.0.113.9")
-    expect(prisma.$executeRaw.mock.calls[0]!.slice(1)).toContain("JP")
-  })
-
-  it("writes the resolved province/city codes alongside the country", async () => {
-    const prisma = createPrismaMock()
-    const geo = createGeoMock("CN", { regionCode: "210000", cityCode: "210200" })
-    const service = new RequestStatsService(prisma as never, geo as never)
-
-    await service.recordRequest({
-      projectKey: "verhub",
-      endpoint: PublicEndpoint.VERSION_LATEST,
-      platform: Platform.ANDROID,
-      ip: "203.0.113.9",
+    expect(row).toMatchObject({
+      region: "CN",
+      regionCode: "210000",
+      cityCode: "210200",
+      tzOffset: 480,
     })
-
-    const values = prisma.$executeRaw.mock.calls[0]!.slice(1)
-    expect(values).toContain("CN")
-    expect(values).toContain("210000")
-    expect(values).toContain("210200")
-  })
-
-  it("falls back to empty-string codes for a country with no division code", async () => {
-    const prisma = createPrismaMock()
-    const geo = createGeoMock("JP")
-    const service = new RequestStatsService(prisma as never, geo as never)
-
-    await service.recordRequest({
-      projectKey: "verhub",
-      endpoint: PublicEndpoint.VERSION_LATEST,
-      platform: Platform.IOS,
-      ip: "203.0.113.9",
-    })
-
-    // 空串 sentinel 让 upsert 不因 NULL 互异而每次插新行。
-    const values = prisma.$executeRaw.mock.calls[0]!.slice(1)
-    expect(values.filter((value: unknown) => value === "").length).toBeGreaterThanOrEqual(2)
   })
 
   it("prefers an explicitly supplied region over a lookup", async () => {
-    const prisma = createPrismaMock()
     const geo = createGeoMock("JP")
-    const service = new RequestStatsService(prisma as never, geo as never)
 
-    await service.recordRequest({
-      projectKey: "verhub",
-      endpoint: PublicEndpoint.VERSION_LATEST,
-      platform: Platform.IOS,
-      ip: "203.0.113.9",
-      region: "DE",
-    })
+    const row = await record({ ip: "203.0.113.9", region: "DE" }, geo)
 
     expect(geo.resolve).not.toHaveBeenCalled()
-    expect(prisma.$executeRaw.mock.calls[0]!.slice(1)).toContain("DE")
+    expect(row).toMatchObject({ region: "DE", regionCode: "", cityCode: "" })
   })
 })
 
 describe("RequestStatsService.recordRequestSafely", () => {
   it("swallows errors so telemetry never fails the public request", async () => {
-    const prisma = createPrismaMock()
-    prisma.$executeRaw.mockRejectedValue(new Error("db down"))
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const geo = createGeoMock()
+    geo.resolve.mockRejectedValue(new Error("geo down"))
+    const service = createService(createPrismaMock(), geo)
 
     expect(() =>
       service.recordRequestSafely({
         projectKey: "verhub",
         endpoint: PublicEndpoint.VERSION_LATEST,
         platform: Platform.WEB,
+        ip: "203.0.113.9",
       }),
     ).not.toThrow()
 
@@ -164,7 +141,7 @@ describe("RequestStatsService.getTotal", () => {
   it("returns 0 when the project has no recorded requests", async () => {
     const prisma = createPrismaMock()
     prisma.apiRequestStat.aggregate.mockResolvedValue({ _sum: { count: null } })
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     await expect(service.getTotal("verhub", { startTime: 0, endTime: 100 })).resolves.toBe(0)
   })
@@ -177,7 +154,7 @@ describe("RequestStatsService.getEndpointBreakdown", () => {
       { endpoint: PublicEndpoint.VERSION_LATEST, _sum: { count: 5 } },
       { endpoint: PublicEndpoint.VERSION_CHECK_UPDATE, _sum: { count: 42 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const result = await service.getEndpointBreakdown("verhub", { startTime: 0, endTime: 100 })
 
@@ -197,7 +174,7 @@ describe("RequestStatsService.getProvinceBreakdown", () => {
       { regionCode: "210200", _sum: { count: 3 } },
       { regionCode: "440000", _sum: { count: 10 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const result = await service.getProvinceBreakdown("verhub", { startTime: 0, endTime: 100 })
 
@@ -210,7 +187,7 @@ describe("RequestStatsService.getProvinceBreakdown", () => {
   it("filters to CN with a non-empty region code", async () => {
     const prisma = createPrismaMock()
     prisma.apiRequestStat.groupBy.mockResolvedValue([])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     await service.getProvinceBreakdown("verhub", { startTime: 0, endTime: 100 })
 
@@ -229,7 +206,7 @@ describe("RequestStatsService.getTimeseries", () => {
   it("materializes empty hours as zeros so the line chart has no gaps", async () => {
     const prisma = createPrismaMock()
     prisma.apiRequestStat.groupBy.mockResolvedValue([{ hourBucket: 0, _sum: { count: 3 } }])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const result = await service.getTimeseries(
       "verhub",
@@ -251,7 +228,7 @@ describe("RequestStatsService.getTimeseries", () => {
       { hourBucket: 5 * HOUR, _sum: { count: 4 } },
       { hourBucket: DAY, _sum: { count: 1 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const result = await service.getTimeseries("verhub", { startTime: 0, endTime: DAY }, "day")
 
@@ -264,7 +241,7 @@ describe("RequestStatsService.getTimeseries", () => {
   it("filters by endpoint when one is requested", async () => {
     const prisma = createPrismaMock()
     prisma.apiRequestStat.groupBy.mockResolvedValue([])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     await service.getTimeseries(
       "verhub",
@@ -279,46 +256,31 @@ describe("RequestStatsService.getTimeseries", () => {
 })
 
 describe("RequestStatsService.recordClientVersion", () => {
-  it("normalizes the project key and buckets the timestamp by hour", async () => {
-    const prisma = createPrismaMock()
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
-
-    await service.recordClientVersion({
+  function record(version: string) {
+    const buffer = createBufferMock()
+    createService(createPrismaMock(), createGeoMock(), buffer).recordClientVersion({
       projectKey: "  VerHub ",
-      version: " 2.3.0 ",
+      version,
       platform: Platform.MACOS,
       occurredAt: 1784191655,
     })
+    return buffer.addClientVersion
+  }
 
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1)
-    const values = prisma.$executeRaw.mock.calls[0]!.slice(1)
-    expect(values).toEqual(["verhub", "2.3.0", 1784188800, Platform.MACOS])
+  it("normalizes the project key and buckets the timestamp by hour", () => {
+    expect(record(" 2.3.0 ")).toHaveBeenCalledWith({
+      projectKey: "verhub",
+      version: "2.3.0",
+      hourBucket: 1784188800,
+      platform: Platform.MACOS,
+    })
   })
 
-  it("skips a blank version rather than creating an empty bucket", async () => {
-    const prisma = createPrismaMock()
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
-
-    await service.recordClientVersion({
-      projectKey: "verhub",
-      version: "   ",
-      platform: Platform.WEB,
-    })
-
-    expect(prisma.$executeRaw).not.toHaveBeenCalled()
-  })
-
-  it("skips a version longer than the DTO allows", async () => {
-    const prisma = createPrismaMock()
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
-
-    await service.recordClientVersion({
-      projectKey: "verhub",
-      version: "9".repeat(65),
-      platform: Platform.WEB,
-    })
-
-    expect(prisma.$executeRaw).not.toHaveBeenCalled()
+  it.each([
+    ["blank", "   "],
+    ["longer than the DTO allows", "9".repeat(65)],
+  ])("skips a version that is %s", (_label, version) => {
+    expect(record(version)).not.toHaveBeenCalled()
   })
 })
 
@@ -331,7 +293,7 @@ describe("RequestStatsService.getTimeseriesByGroup", () => {
       { hourBucket: 7200, platform: Platform.WINDOWS, _sum: { count: 7 } },
       { hourBucket: 7200, platform: Platform.IOS, _sum: { count: 2 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const series = await service.getTimeseriesByGroup(
       "verhub",
@@ -368,7 +330,7 @@ describe("RequestStatsService.getVersionAdoption", () => {
       { hourBucket: 7200, version: "2.2.1", _sum: { count: 4 } },
       { hourBucket: 3600, version: "1.0.0", _sum: { count: 1 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const series = await service.getVersionAdoption(
       "verhub",
@@ -387,34 +349,22 @@ describe("RequestStatsService.getVersionAdoption", () => {
 })
 
 describe("RequestStatsService.recordPlatformVersion", () => {
-  it("normalizes the project key and buckets the timestamp by hour", async () => {
-    const prisma = createPrismaMock()
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
-
-    await service.recordPlatformVersion({
+  // 空明细也要计数，否则「多少流量没报系统版本」无从回答，占比分母也会失真。
+  it.each(["11", ""])("counts the reported OS version %p", (platformVersion) => {
+    const buffer = createBufferMock()
+    createService(createPrismaMock(), createGeoMock(), buffer).recordPlatformVersion({
       projectKey: "  VerHub ",
       platform: Platform.WINDOWS,
-      platformVersion: "11",
+      platformVersion,
       occurredAt: 1784191655,
     })
 
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1)
-    const values = prisma.$executeRaw.mock.calls[0]!.slice(1)
-    expect(values).toEqual(["verhub", 1784188800, Platform.WINDOWS, "11"])
-  })
-
-  it("still counts a request that reported no OS version", async () => {
-    // 空明细也要落行，否则「多少流量没报系统版本」无从回答，占比分母也会失真。
-    const prisma = createPrismaMock()
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
-
-    await service.recordPlatformVersion({
+    expect(buffer.addPlatformVersion).toHaveBeenCalledWith({
       projectKey: "verhub",
-      platform: Platform.OTHERS,
-      platformVersion: "",
+      hourBucket: 1784188800,
+      platform: Platform.WINDOWS,
+      platformVersion,
     })
-
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -426,7 +376,7 @@ describe("RequestStatsService.getPlatformVersionBreakdown", () => {
       { platform: Platform.WINDOWS, platformVersion: "11", _sum: { count: 50 } },
       { platform: Platform.LINUX, platformVersion: "ubuntu 24.04", _sum: { count: 20 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const result = await service.getPlatformVersionBreakdown(
       "verhub",
@@ -450,7 +400,7 @@ describe("RequestStatsService.getClientVersionBreakdown", () => {
       { version: "2.3.0", _sum: { count: 50 } },
       { version: "2.1.0", _sum: { count: 20 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const result = await service.getClientVersionBreakdown(
       "verhub",
@@ -468,7 +418,7 @@ describe("RequestStatsService.getClientVersionBreakdown", () => {
   it("returns an empty distribution when nothing has been reported", async () => {
     const prisma = createPrismaMock()
     prisma.clientVersionStat.groupBy.mockResolvedValue([])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     await expect(
       service.getClientVersionBreakdown("verhub", { startTime: 0, endTime: 100 }, 15),
@@ -496,7 +446,7 @@ describe("RequestStatsService.getHeatmap", () => {
         _sum: { count: 3 },
       },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const cells = await service.getHeatmap("verhub", {
       startTime: 0,
@@ -518,7 +468,7 @@ describe("RequestStatsService.getHeatmap", () => {
       { hourBucket: utcThu20, region: "CN", tzOffset: UNKNOWN_TZ_OFFSET, _sum: { count: 6 } },
       { hourBucket: utcThu20, region: "US", tzOffset: UNKNOWN_TZ_OFFSET, _sum: { count: 2 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     // 传一个离谱的 fallback，证明命中表的来源不受查询者时区影响。
     const cells = await service.getHeatmap("verhub", { startTime: 0, endTime: utcThu20 }, -600)
@@ -533,7 +483,7 @@ describe("RequestStatsService.getHeatmap", () => {
     prisma.apiRequestStat.groupBy.mockResolvedValue([
       { hourBucket: utcThu20, region: "UNKNOWN", tzOffset: UNKNOWN_TZ_OFFSET, _sum: { count: 4 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     // fallback +8h -> 当地周五 04:00。
     const cells = await service.getHeatmap("verhub", { startTime: 0, endTime: utcThu20 }, 480)
@@ -550,7 +500,7 @@ describe("RequestStatsService.getHeatmap", () => {
       // 没法定位来源国家，但客户端报了时区
       { hourBucket: utcThu20, region: "UNKNOWN", tzOffset: 540, _sum: { count: 1 } },
     ])
-    const service = new RequestStatsService(prisma as never, createGeoMock() as never)
+    const service = createService(prisma)
 
     const cells = await service.getHeatmap("verhub", { startTime: 0, endTime: utcThu20 }, 0)
 

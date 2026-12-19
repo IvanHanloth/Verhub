@@ -46,6 +46,9 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       BOOTSTRAP_SECRET_DIR: /bootstrap
       API_KEY_SALT: ${API_KEY_SALT}
+      # 数据库连接池上限与请求统计的落库间隔，见 doc/guide/deployment.md
+      VERHUB_DB_POOL_SIZE: ${VERHUB_DB_POOL_SIZE:-20}
+      VERHUB_STATS_FLUSH_INTERVAL_MS: ${VERHUB_STATS_FLUSH_INTERVAL_MS:-1000}
       # 客户端 IP 识别：套 CDN 时改成 2（CDN + 自带 nginx 各一层），见
       # doc/guide/deployment.md
       VERHUB_TRUSTED_PROXY_COUNT: ${VERHUB_TRUSTED_PROXY_COUNT:-1}

@@ -13,6 +13,12 @@ import { findSecretProblems } from "./common/secret-checks"
  */
 const MAX_BODY_SIZE = "1mb"
 
+/**
+ * 空闲长连接的保持时间，须长于前置 nginx 的 upstream keepalive_timeout（默认 60 秒）：
+ * 后端先关的话，nginx 会把请求发到刚关闭的连接上，POST 不会重试，直接变成 502。
+ */
+const KEEP_ALIVE_TIMEOUT_MS = 75_000
+
 async function bootstrap(): Promise<void> {
   const logger = new Logger("Security")
   for (const problem of findSecretProblems(process.env)) {
@@ -40,6 +46,13 @@ async function bootstrap(): Promise<void> {
       forbidUnknownValues: false,
     }),
   )
+
+  // 收到 SIGTERM 时触发停机钩子，内存里的统计计数靠它落库。
+  app.enableShutdownHooks()
+
+  const server = app.getHttpServer()
+  server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS
+  server.headersTimeout = KEEP_ALIVE_TIMEOUT_MS + 5_000
 
   const port = Number(process.env.PORT ?? 4000)
   await app.listen(port)

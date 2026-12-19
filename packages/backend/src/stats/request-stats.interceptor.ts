@@ -100,7 +100,7 @@ export class RequestStatsInterceptor implements NestInterceptor {
 
     // 系统版本在每个被跟踪的端点上都记：它描述的是设备本身，不像客户端版本
     // 那样只有 check-update 才报得出来。
-    this.requestStatsService.recordPlatformVersionSafely({
+    this.requestStatsService.recordPlatformVersion({
       projectKey,
       platform: params.platform,
       platformVersion: params.platformVersion,
@@ -110,7 +110,7 @@ export class RequestStatsInterceptor implements NestInterceptor {
     // version it is running, so it is the only place field-version share
     // can be measured.
     if (params.version) {
-      this.requestStatsService.recordClientVersionSafely({
+      this.requestStatsService.recordClientVersion({
         projectKey,
         version: params.version,
         platform: params.platform,

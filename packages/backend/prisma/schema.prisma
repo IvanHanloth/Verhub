@@ -278,6 +278,13 @@ model TermsDocument {
   updatedAt        Int     @default(dbgenerated("CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)"))
 }
 
+/// 公开内容的修订号（单行）。由迁移里的触发器在内容表变更时写入当前事务号，
+/// 应用只读；新增会出现在公开响应里的表时，要在迁移中为它补上同一个触发器。
+model ContentRevision {
+  id   Int    @id @default(1)
+  txid BigInt @default(0)
+}
+
 /// 实例级 AI 翻译配置（单例）。后台译文编辑处的「AI 翻译」按钮用它调上游模型。
 ///
 /// 上游凭据必须由部署方自己填：Verhub 是自部署产品，不内置任何厂商的地址与 key。

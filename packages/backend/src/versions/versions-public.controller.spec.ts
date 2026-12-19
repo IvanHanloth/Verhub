@@ -1,3 +1,4 @@
+import { passthroughCache } from "../../test/public-cache.testkit"
 import { VersionsPublicController } from "./versions-public.controller"
 
 describe("VersionsPublicController", () => {
@@ -18,6 +19,7 @@ describe("VersionsPublicController", () => {
     controller = new VersionsPublicController(
       mockVersionsService as never,
       mockUpdateCheckService as never,
+      passthroughCache,
     )
   })
 

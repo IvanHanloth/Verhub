@@ -30,6 +30,7 @@ export function makeResolver(prisma: ProjectMock) {
   }
 
   return {
+    invalidate: () => undefined,
     resolveCanonicalKey: resolve,
     resolveCanonicalKeyOrThrow: async (input: string): Promise<string> => {
       const key = await resolve(input)

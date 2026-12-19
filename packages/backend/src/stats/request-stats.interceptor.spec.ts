@@ -28,8 +28,8 @@ function createInterceptor(endpoint: PublicEndpoint | undefined) {
   const reflector = { get: jest.fn().mockReturnValue(endpoint) } as unknown as Reflector
   const statsService = {
     recordRequestSafely: jest.fn(),
-    recordClientVersionSafely: jest.fn(),
-    recordPlatformVersionSafely: jest.fn(),
+    recordClientVersion: jest.fn(),
+    recordPlatformVersion: jest.fn(),
   }
   // 别名解析对统计是透传：直接返回归一化后的输入 key。
   const projectResolver = {
@@ -144,7 +144,7 @@ describe("RequestStatsInterceptor", () => {
     await lastValueFrom(interceptor.intercept(context, createHandler()))
     await flushMicrotasks()
 
-    expect(statsService.recordPlatformVersionSafely).toHaveBeenCalledWith({
+    expect(statsService.recordPlatformVersion).toHaveBeenCalledWith({
       projectKey: "verhub",
       platform: Platform.WINDOWS,
       platformVersion: "11",
@@ -165,7 +165,7 @@ describe("RequestStatsInterceptor", () => {
     expect(statsService.recordRequestSafely).toHaveBeenCalledWith(
       expect.objectContaining({ platform: Platform.LINUX }),
     )
-    expect(statsService.recordPlatformVersionSafely).toHaveBeenCalledWith(
+    expect(statsService.recordPlatformVersion).toHaveBeenCalledWith(
       expect.objectContaining({ platform: Platform.LINUX, platformVersion: "ubuntu 24.04" }),
     )
   })
@@ -178,7 +178,7 @@ describe("RequestStatsInterceptor", () => {
     await lastValueFrom(interceptor.intercept(context, createHandler()))
     await flushMicrotasks()
 
-    expect(statsService.recordPlatformVersionSafely).toHaveBeenCalledWith(
+    expect(statsService.recordPlatformVersion).toHaveBeenCalledWith(
       expect.objectContaining({ platform: Platform.OTHERS, platformVersion: "" }),
     )
   })
@@ -225,7 +225,7 @@ describe("RequestStatsInterceptor", () => {
     await lastValueFrom(interceptor.intercept(context, createHandler()))
     await flushMicrotasks()
 
-    expect(statsService.recordClientVersionSafely).toHaveBeenCalledWith({
+    expect(statsService.recordClientVersion).toHaveBeenCalledWith({
       projectKey: "verhub",
       version: "2.3.0",
       platform: Platform.MACOS,
@@ -243,7 +243,7 @@ describe("RequestStatsInterceptor", () => {
     await lastValueFrom(interceptor.intercept(context, createHandler()))
     await flushMicrotasks()
 
-    expect(statsService.recordClientVersionSafely).toHaveBeenCalledWith(
+    expect(statsService.recordClientVersion).toHaveBeenCalledWith(
       expect.objectContaining({ version: "2.3.0-rc.1" }),
     )
   })
@@ -260,7 +260,7 @@ describe("RequestStatsInterceptor", () => {
     await flushMicrotasks()
 
     expect(statsService.recordRequestSafely).toHaveBeenCalled()
-    expect(statsService.recordClientVersionSafely).not.toHaveBeenCalled()
+    expect(statsService.recordClientVersion).not.toHaveBeenCalled()
   })
 
   it("only reads a reported version on check-update", async () => {
@@ -274,6 +274,6 @@ describe("RequestStatsInterceptor", () => {
     await lastValueFrom(interceptor.intercept(context, createHandler()))
     await flushMicrotasks()
 
-    expect(statsService.recordClientVersionSafely).not.toHaveBeenCalled()
+    expect(statsService.recordClientVersion).not.toHaveBeenCalled()
   })
 })

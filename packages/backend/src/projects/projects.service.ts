@@ -326,6 +326,7 @@ export class ProjectsService {
           include: PROJECT_WITH_ALIASES,
         })
       })
+      this.projectResolver.invalidate()
 
       return this.toProjectItem(updated, { includeTranslations: true })
     } catch (error: unknown) {
@@ -342,6 +343,7 @@ export class ProjectsService {
     // 删项目会经外键 onDelete CASCADE 一并清掉它的全部别名与文件记录，存储中的对象在此之前删除。
     await this.filesService.purgeProject(canonicalKey)
     await this.prisma.project.delete({ where: { projectKey: canonicalKey } })
+    this.projectResolver.invalidate()
   }
 
   /** 列出项目的全部别名（改名遗留的旧 Project Key），新到旧。 */
@@ -369,6 +371,7 @@ export class ProjectsService {
     if (result.count === 0) {
       throw new NotFoundException("Alias not found")
     }
+    this.projectResolver.invalidate()
   }
 
   /** 列出项目注册的语言，先注册的在前——注册顺序通常就是运营者心里的优先级。 */

@@ -6,6 +6,7 @@ import request from "supertest"
 
 import { DatabaseModule } from "../src/database/database.module"
 import { PrismaService } from "../src/database/prisma.service"
+import { PublicCacheService } from "../src/database/public-cache.service"
 import { VersionsModule } from "../src/versions/versions.module"
 
 describe("Versions update check (e2e)", () => {
@@ -66,6 +67,9 @@ describe("Versions update check (e2e)", () => {
   })
 
   beforeEach(() => {
+    // 各用例请求相同、数据不同，不能命中上一个用例的缓存。
+    app.get(PublicCacheService).invalidate()
+
     prismaMock.user.count.mockReset()
     prismaMock.user.create.mockReset()
     prismaMock.user.findFirst.mockReset()

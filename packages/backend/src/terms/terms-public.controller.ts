@@ -1,5 +1,6 @@
 import { Controller, Get, Param } from "@nestjs/common"
 
+import { PublicCacheService } from "../database/public-cache.service"
 import { TermsService } from "./terms.service"
 
 /**
@@ -9,15 +10,20 @@ import { TermsService } from "./terms.service"
  */
 @Controller("public/terms")
 export class TermsPublicController {
-  constructor(private readonly termsService: TermsService) {}
+  constructor(
+    private readonly termsService: TermsService,
+    private readonly cache: PublicCacheService,
+  ) {}
 
   @Get()
   async listDocuments() {
-    return { data: await this.termsService.listDocumentSummaries() }
+    return this.cache.remember(["terms"], async () => ({
+      data: await this.termsService.listDocumentSummaries(),
+    }))
   }
 
   @Get(":slug")
   async getDocument(@Param("slug") slug: string) {
-    return this.termsService.getDocument(slug)
+    return this.cache.remember(["terms-document", slug], () => this.termsService.getDocument(slug))
   }
 }

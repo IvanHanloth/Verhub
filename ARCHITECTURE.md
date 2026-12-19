@@ -35,7 +35,7 @@ Verhub 采用 Monorepo + 模块化单体架构：
 - `terms`：实例级条款文档（`TermsService`）。登记表见 `terms-documents.ts`，目前两份：《隐私政策》与《SDK 合规性文档》，内置正文在 `builtin/` 下、不入库。与反馈 Issue 模板同一套「开关 + 自定义正文」结构：关掉开关或草稿为空一律回落到内置正文，所以 `GET /public/terms/{slug}` 对已登记的文档任何时候都有正文可读。《隐私政策》面向最终用户，《SDK 合规性文档》面向接入方开发者（供其在自己的隐私政策里披露）、同时对最终用户公开；两份都逐项对应实际实现（各端点 DTO、事件采集在设备上写入的匿名标识与队列、四张统计表、去重指纹与事件幂等键、事件 IP 匿名化、归属地缓存与两套保留期），改动采集行为时必须同步修订，否则公示即失实。内置正文是模板：运营主体、联系方式等只有运营者知道的内容留成 `{{占位符}}`，键登记在 `placeholders.ts`（正文出现未登记的键会在模块加载时抛错），管理端据 `TermsDocumentConfigView.placeholders` 渲染填空表单、替换后把成品提交保存 —— 替换只发生在管理端，库里与前台都只有成品
 - `files`：文件存储与分发。存储后端（`StorageBackendsService`，内置本机存储 id 为 `local`，WebDAV 密码经 `secret-box` 加密落库）、分片上传会话（`UploadsService`，分片与元数据暂存在 `{VERHUB_STORAGE_DIR}/staging/uploads/`，24 小时过期由定时任务清理）、文件登记与 GitHub Release 附件镜像（`FileIngestService`）、进程内后台任务（`FileJobsService`：WebDAV 转存与附件下载，启动时接管 `PENDING` 文件）、直链分发（`DistController`，`GET /dist/f/{projectKey}/{fileId}/{filename}`）。存储驱动在 `storage-drivers.ts`，只有本机与 WebDAV 两种
 - `geo`：调用方来源解析。`GeoLocationService` 做 IP → 国家/地区解析与缓存，`ClientOriginService` 把请求拼装成各上报表要写入的来源字段。模块声明为 `@Global`，因为四个采集点都要用，且服务持有进程级缓存，不能被重复实例化
-- `database`：PrismaService 与数据库连接能力
+- `database`：PrismaService（连接池上限由 `VERHUB_DB_POOL_SIZE` 控制，不用 Prisma 按核数推算的默认值）与 `ProjectResolverService`（project key / 别名 → 当前 key，命中结果缓存 30 秒；改名、删除项目或别名后必须调用 `invalidate()`），以及公开读缓存 `PublicCacheService`（见「公开读缓存」）
 - `health`：服务健康检查
 - `common`：跨模块共享工具函数（`nowSeconds`、`normalizeProjectKey`、`isUniqueViolation`）、请求上下文提取（`client-context`）、上报去重指纹（`dedup`）与列表查询参数（`query-filters`：关键字归一化、`searchContains`、三态布尔）
 
@@ -134,6 +134,12 @@ Webhook 鉴权（Project）：
 - 国内来源精确到省市：`ApiRequestStat` 除国家码外还存省/市级行政区划码（`regionCode`/`cityCode`，GB/T 2260），聚合按**码**分组而非中文名——太平洋科技返回「辽宁省/大连市」、纯真网络返回「辽宁/大连」，按名分组会把同一省劈成两桶，而两家的码一致（`210000`/`210200`）。境外与未定位无国标码，落空串 sentinel（NULL 会被 Postgres unique 视为互异，破坏 upsert-increment）。省份分布只取 `region=CN` 且省码非空的行，中文省名由后端静态表 `province-names.ts`（`Intl.DisplayNames` 不含中国省级）给出，随 overview 的 `by_province` 返回，前端据此渲染中国省级热力地图。市级码已入库，暂不在 UI 展开。
 - 热力图（星期 × 小时）按**来源当地时区**折叠，而非查询者时区：回答的是「用户在其当地几点活跃」。聚合表只到国家码，故用 `region-timezone.ts` 的国家→代表时区静态表平移（中国全境 UTC+8 精确，美/俄等跨时区国家取代表时区近似），无法定位（UNKNOWN/LOCAL/表外）回退到查询者时区兜底。趋势图 timeseries 仍按查询者时区——那是给管理员看的绝对时间轴，两者口径不同是有意为之。
 
+请求统计的写入：
+
+- `ApiRequestStat` / `ClientVersionStat` / `PlatformVersionStat` 不在请求里直接写库。`RequestStatsBufferService` 在内存按维度累加，每 `VERHUB_STATS_FLUSH_INTERVAL_MS`（默认 1 秒）每张表一条批量 upsert。逐请求自增会让所有请求争用同几行的行锁，占满连接池，连带拖慢读请求。
+- 写入失败的计数放回缓冲，下一轮重试；缓冲有条数上限，超出后丢弃新的维度组合并记日志。停机时由 Nest 的 shutdown hook 刷完，只有进程被强杀才会丢失，最多一个周期。
+- 缓冲是每个进程各自的，多实例部署时各写各的增量，互不影响。
+
 公开上报限流：
 
 - 四个公开写接口（`/public/{projectKey}/logs`、`/feedbacks`、`/events`、`/versions/check-update`）挂 `ClientIpThrottlerGuard`，单 IP 每分钟默认 300 次（`VERHUB_PUBLIC_RATE_LIMIT` 可调），超限返回 429。
@@ -151,6 +157,13 @@ Webhook 鉴权（Project）：
 - 日志与反馈：隐藏只影响后台列表的默认返回，需显式 `include_hidden=true` 才带出来。记录仍在，统计接口（日志等级分布、反馈评分均值）照常全量计算——隐藏是不展示，不是撤回数据。
 - 日志的可修改面刻意只有 `is_hidden`（`PATCH /admin/projects/{projectKey}/logs/{logId}`）：正文、级别与来源是排障凭证，改了就不再是当时发生的事。
 - 公告：隐藏是发布流程的一部分（先建后放），所以后台默认就列出隐藏的公告，`is_hidden` 在那里是筛选维度而非「要不要带出来」的开关；公开端永远只返回未隐藏的公告。
+
+公开读缓存（`PublicCacheService`）：
+
+- 项目详情、版本（含 `check-update`）、公告、条款的公开响应缓存在各后端进程内，总量约 1600 万字符，按最久未用淘汰；相同的并发请求只查一次库。带 `search` 的列表不缓存，错误响应不缓存。请求统计在缓存之外，命中缓存照常计数。
+- **失效不靠业务代码逐处调用**。迁移 `20261218130000_content_revision` 在内容表上建了触发器，提交时把事务号写进单行表 `ContentRevision`；每个实例每秒轮询一次，变化即整体清空。其他实例、后台任务、直接改库的写入因此都能覆盖到，最迟约 1 秒生效。轮询失败时由 30 秒有效期兜底。
+- 本实例处理的管理端与 webhook 写请求由 `PublicCacheInvalidationInterceptor` 在响应发出前清空，写完立刻读到新内容。
+- 触发器是 `DEFERRABLE INITIALLY DEFERRED`：行锁只在提交瞬间持有，不会与业务语句交叉死锁。**新增会出现在公开响应里的表时，必须在迁移里补上同一个触发器**，否则改动最长 30 秒才可见。
 
 公告的可见版本范围与多语言：
 
@@ -266,7 +279,7 @@ verhub.openapi.yaml
 
 - 鉴权扩展：加入刷新令牌、细粒度角色权限（RBAC）
 - 数据扩展：日志/反馈按冷热分层，必要时拆分时序或分析型存储
-- 性能扩展：引入缓存与异步任务队列，降低高峰读写压力
+- 性能扩展：把进程内的后台任务（文件镜像、自动翻译）换成可跨实例认领的持久队列
 - API 扩展：基于 OpenAPI 生成前端类型与 SDK，减少手写契约漂移
 
 模块扩展原则：

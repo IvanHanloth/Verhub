@@ -1,3 +1,4 @@
+import { passthroughCache } from "../../test/public-cache.testkit"
 import { ProjectsPublicController } from "./projects-public.controller"
 
 describe("ProjectsPublicController", () => {
@@ -9,7 +10,7 @@ describe("ProjectsPublicController", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
-    controller = new ProjectsPublicController(mockService as never)
+    controller = new ProjectsPublicController(mockService as never, passthroughCache)
   })
 
   it("findOneByProjectKey delegates to service", async () => {

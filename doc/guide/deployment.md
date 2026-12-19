@@ -154,6 +154,14 @@ API_KEY_SALT=please-change-this-api-key-salt
 JWT_EXPIRES_IN=2h
 ADMIN_PASSWORD=
 
+# 后端的数据库连接池上限，默认 20。不随 CPU 核数变化；所有后端实例的总和须小于
+# Postgres 的 max_connections（默认 100）。DATABASE_URL 自带 connection_limit 时以它为准
+VERHUB_DB_POOL_SIZE=20
+
+# 公开接口的请求统计先在内存累加，每隔这么久批量落库（毫秒），默认 1000。
+# 正常停机会先写完；进程被强杀时最多丢这一个周期的计数
+VERHUB_STATS_FLUSH_INTERVAL_MS=1000
+
 # 源站前面的可信反代层数。默认 1（自带的 nginx 网关）；套 CDN 上线时改成 2，
 # 否则统计与日志里会记成 CDN 边缘节点的地址。详见下方「套 CDN 上线」。
 VERHUB_TRUSTED_PROXY_COUNT=1
@@ -428,6 +436,26 @@ docker run -d --name verhub-frontend --network verhub-net \
 2. 限制数据库公网访问，避免暴露默认端口
 3. 对镜像与依赖定期进行漏洞扫描
 4. 开启日志采集与错误告警
+
+### 公开接口缓存与多实例
+
+公开读接口的结果缓存在后端进程的内存里，不需要 Redis，也没有要配置的项。在后台改动内容后立即生效；直接改数据库，或由另一个后端实例写入的，约 1 秒内生效。
+
+多个后端实例可以连接同一个数据库，内容缓存会自动保持同步，请求统计也能正确累加。部署前注意：
+
+- 所有实例的 `VERHUB_DB_POOL_SIZE` 之和须小于 Postgres 的 `max_connections`
+- 使用本机文件存储时，所有实例必须挂载同一份存储目录
+- 上报限流、登录失败锁定与反馈转发限流按实例各自计数，N 个实例的实际上限约为配置值的 N 倍
+- 某个实例重启时会重新接管所有未完成的文件任务，其他实例正在处理的镜像可能重复执行，建议在没有进行中的文件任务时重启
+
+自带的 compose 模板固定了容器名，只支持单个后端；多实例需自行编排并配置负载均衡。
+
+### 自建反代时的长连接
+
+后端的空闲长连接保持 75 秒，自带网关按 nginx 默认的 60 秒复用，无需调整。自己写反代时，
+到后端的空闲超时也要**短于 75 秒**，否则请求可能发到后端刚关闭的连接上，表现为偶发 502。
+nginx 还需要 `proxy_http_version 1.1` 与 `proxy_set_header Connection ""`，`upstream` 里的
+`keepalive` 才会生效。
 
 ## 升级发布建议
 

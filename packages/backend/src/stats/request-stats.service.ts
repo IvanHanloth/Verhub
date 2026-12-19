@@ -15,6 +15,7 @@ import {
   type TimeseriesPoint,
   type TimeseriesSeries,
 } from "./bucket-utils"
+import { RequestStatsBufferService } from "./request-stats-buffer.service"
 import { provinceName } from "./province-names"
 import { UNKNOWN_TZ_OFFSET } from "../common/client-clock"
 import { resolveTzOffset } from "./region-timezone"
@@ -88,20 +89,12 @@ export class RequestStatsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly geoLocationService: GeoLocationService,
+    private readonly buffer: RequestStatsBufferService,
   ) {}
 
-  /**
-   * Increment the hourly counter for one request.
-   *
-   * Concurrent requests race on the same (project, endpoint, hour, platform,
-   * region) row, so this is a raw INSERT ... ON CONFLICT DO UPDATE: the
-   * increment happens atomically in the database. Prisma's `upsert` would
-   * read-then-write and lose counts under concurrency.
-   */
+  /** 累加一次公开请求。只进内存缓冲，落库见 RequestStatsBufferService。 */
   async recordRequest(input: RecordRequestInput): Promise<void> {
-    const projectKey = normalizeProjectKey(input.projectKey)
     const hourBucket = toHourBucket(input.occurredAt ?? nowSeconds())
-    const platform = input.platform
 
     // 一次解析同时拿国家码与省市码；显式传入时不再解析（省市随之为空串）。
     let region = input.region
@@ -114,25 +107,16 @@ export class RequestStatsService {
       cityCode = geo.cityCode ?? ""
     }
 
-    await this.prisma.$executeRaw`
-      INSERT INTO "ApiRequestStat" ("id", "projectKey", "endpoint", "hourBucket", "platform", "region", "regionCode", "cityCode", "tzOffset", "count")
-      VALUES (
-        gen_random_uuid()::text,
-        ${projectKey},
-        ${input.endpoint}::"PublicEndpoint",
-        ${hourBucket},
-        ${platform}::"Platform",
-        ${region},
-        ${regionCode ?? ""},
-        ${cityCode ?? ""},
-        ${input.tzOffset ?? UNKNOWN_TZ_OFFSET},
-        1
-      )
-      ON CONFLICT ("projectKey", "endpoint", "hourBucket", "platform", "region", "regionCode", "cityCode", "tzOffset")
-      DO UPDATE SET
-        "count" = "ApiRequestStat"."count" + 1,
-        "updatedAt" = CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)
-    `
+    this.buffer.addRequest({
+      projectKey: normalizeProjectKey(input.projectKey),
+      endpoint: input.endpoint,
+      hourBucket,
+      platform: input.platform,
+      region,
+      regionCode: regionCode ?? "",
+      cityCode: cityCode ?? "",
+      tzOffset: input.tzOffset ?? UNKNOWN_TZ_OFFSET,
+    })
   }
 
   /**
@@ -151,86 +135,35 @@ export class RequestStatsService {
   }
 
   /**
-   * Increment the hourly counter for one client-reported version.
-   *
-   * Same atomic upsert-increment as `recordRequest`, for the same reason.
-   * Returns without writing when the client reported nothing usable — an empty
-   * or oversized string is not a version, and recording it as one would put a
-   * junk bucket into the distribution chart.
+   * 累加一次客户端上报的版本。空串与超长串不是版本号，计进去只会在分布图里多出
+   * 垃圾桶，直接忽略。
    */
-  async recordClientVersion(input: RecordClientVersionInput): Promise<void> {
+  recordClientVersion(input: RecordClientVersionInput): void {
     const version = input.version.trim()
     if (!version || version.length > MAX_CLIENT_VERSION_LENGTH) {
       return
     }
 
-    const projectKey = normalizeProjectKey(input.projectKey)
-    const hourBucket = toHourBucket(input.occurredAt ?? nowSeconds())
-
-    await this.prisma.$executeRaw`
-      INSERT INTO "ClientVersionStat" ("id", "projectKey", "version", "hourBucket", "platform", "count")
-      VALUES (
-        gen_random_uuid()::text,
-        ${projectKey},
-        ${version},
-        ${hourBucket},
-        ${input.platform}::"Platform",
-        1
-      )
-      ON CONFLICT ("projectKey", "version", "hourBucket", "platform")
-      DO UPDATE SET
-        "count" = "ClientVersionStat"."count" + 1,
-        "updatedAt" = CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)
-    `
-  }
-
-  /** Best-effort counterpart to `recordClientVersion`; never fails the caller. */
-  recordClientVersionSafely(input: RecordClientVersionInput): void {
-    this.recordClientVersion(input).catch((error: unknown) => {
-      this.logger.warn(
-        `Failed to record client version stat for ${input.projectKey}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      )
+    this.buffer.addClientVersion({
+      projectKey: normalizeProjectKey(input.projectKey),
+      version,
+      hourBucket: toHourBucket(input.occurredAt ?? nowSeconds()),
+      platform: input.platform,
     })
   }
 
   /**
-   * Increment the hourly counter for one client's operating-system version.
+   * 累加一次客户端的系统版本。
    *
-   * Same atomic upsert-increment as `recordRequest`, for the same reason.
    * 明细为空串照样计数：不然「多少流量根本没报系统版本」这个问题就无从回答，
    * 各版本的占比分母也会失真。超长明细在解析阶段已归一为空串。
    */
-  async recordPlatformVersion(input: RecordPlatformVersionInput): Promise<void> {
-    const projectKey = normalizeProjectKey(input.projectKey)
-    const hourBucket = toHourBucket(input.occurredAt ?? nowSeconds())
-
-    await this.prisma.$executeRaw`
-      INSERT INTO "PlatformVersionStat" ("id", "projectKey", "hourBucket", "platform", "platformVersion", "count")
-      VALUES (
-        gen_random_uuid()::text,
-        ${projectKey},
-        ${hourBucket},
-        ${input.platform}::"Platform",
-        ${input.platformVersion},
-        1
-      )
-      ON CONFLICT ("projectKey", "hourBucket", "platform", "platformVersion")
-      DO UPDATE SET
-        "count" = "PlatformVersionStat"."count" + 1,
-        "updatedAt" = CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)
-    `
-  }
-
-  /** Best-effort counterpart to `recordPlatformVersion`; never fails the caller. */
-  recordPlatformVersionSafely(input: RecordPlatformVersionInput): void {
-    this.recordPlatformVersion(input).catch((error: unknown) => {
-      this.logger.warn(
-        `Failed to record platform version stat for ${input.projectKey}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      )
+  recordPlatformVersion(input: RecordPlatformVersionInput): void {
+    this.buffer.addPlatformVersion({
+      projectKey: normalizeProjectKey(input.projectKey),
+      hourBucket: toHourBucket(input.occurredAt ?? nowSeconds()),
+      platform: input.platform,
+      platformVersion: input.platformVersion,
     })
   }
 

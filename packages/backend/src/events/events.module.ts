@@ -10,6 +10,7 @@ import { EventsDefinitionsService } from "./events-definitions.service"
 import { EventsIngestService } from "./events-ingest.service"
 import { EventsPurgeService } from "./events-purge.service"
 import { EventsQueryService } from "./events-query.service"
+import { EventsRecordsService } from "./events-records.service"
 import { EventsStatsService } from "./events-stats.service"
 
 @Module({
@@ -23,6 +24,7 @@ import { EventsStatsService } from "./events-stats.service"
     EventsDefinitionsService,
     EventsDashboardService,
     EventsPurgeService,
+    EventsRecordsService,
   ],
   exports: [EventsIngestService, EventsStatsService],
 })

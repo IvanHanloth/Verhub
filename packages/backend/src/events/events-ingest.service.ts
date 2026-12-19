@@ -85,8 +85,8 @@ export class EventsIngestService {
       ...origin,
       // 汇总表的维度列不接受 null，用与 ApiRequestStat 一致的哨兵。
       region: origin.countryCode ?? UNKNOWN_REGION,
-      regionCode: "",
-      cityCode: "",
+      regionCode: origin.regionCode ?? "",
+      cityCode: origin.cityCode ?? "",
       tzOffset: tzOffsetColumn(clock),
     }
 

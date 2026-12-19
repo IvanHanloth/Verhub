@@ -24,6 +24,9 @@ export type ClientOrigin = {
   countryName: string | null
   regionName: string | null
   city: string | null
+  /** 省/市级行政区划码，仅国内命中时非空；只进聚合统计，明细行不存。 */
+  regionCode?: string | null
+  cityCode?: string | null
   platform: Platform | null
   /** 系统版本明细，如 "11" / "ubuntu 24.04"；无从得知时为 null。 */
   platformVersion: string | null
@@ -59,6 +62,8 @@ export class ClientOriginService {
       countryName: geo.countryName,
       regionName: geo.regionName,
       city: geo.city,
+      regionCode: geo.regionCode,
+      cityCode: geo.cityCode,
       platform,
       platformVersion,
     }

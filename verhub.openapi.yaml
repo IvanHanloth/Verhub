@@ -3829,6 +3829,83 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /admin/projects/{projectKey}/events/records:
+    parameters:
+      - $ref: "#/components/parameters/ProjectKeyByPath"
+    get:
+      tags: [Events]
+      summary: "逐条读取事件明细"
+      description: >
+        按发生时间正序返回原始事件，供导出到外部工具做自定义分析。把返回的
+        `next_cursor` 作为下一次请求的 `cursor`，直到它为 null；翻页期间其余参数须
+        保持不变，`end_time` 建议显式给出，省略时每次都取当前时间。
+
+
+        返回内容含匿名标识与来源信息，属于可关联到个人的数据。
+      x-verhub-doc: true
+      security:
+        - BearerAuth: []
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StartTime"
+        - $ref: "#/components/parameters/EndTime"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+          description: 每页条数。
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+          description: 上一页返回的 next_cursor，原样带回。
+        - name: event_name
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+          description: 只看某一个事件。
+        - name: distinct_id
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+          description: 只看某一个匿名标识。
+        - name: session_id
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+          description: 只看某一个会话。
+        - name: app_version
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+          description: 只看某一个应用版本。
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventRecordListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /admin/projects/{projectKey}/events/definitions/{definitionId}:
     parameters:
       - $ref: "#/components/parameters/ProjectKeyByPath"
@@ -8805,6 +8882,106 @@ components:
       example:
         success: true
         deleted: 128
+
+    EventRecordItem:
+      type: object
+      required:
+        [
+          event_name,
+          event_id,
+          distinct_id,
+          session_id,
+          occurred_at,
+          received_at,
+          properties,
+          ip,
+          user_agent,
+          country_code,
+          country_name,
+          region_name,
+          city,
+          platform,
+          platform_version,
+          app_version,
+        ]
+      properties:
+        event_name:
+          type: string
+        event_id:
+          type: string
+          description: 客户端生成的幂等键，项目内唯一，可用于去重。
+        distinct_id:
+          type: string
+          description: 匿名标识。
+        session_id:
+          type: [string, "null"]
+        occurred_at:
+          type: integer
+          description: 发生时间（Unix 秒），已按设备时钟偏差校正。
+        received_at:
+          type: integer
+          description: 服务端接收时间（Unix 秒）。
+        properties:
+          type: [object, "null"]
+          additionalProperties: true
+          description: 接入方自定义的扁平属性。
+        ip:
+          type: [string, "null"]
+          description: 来源地址，默认已匿名化，取决于 VERHUB_EVENT_IP_STORAGE。
+        user_agent:
+          type: [string, "null"]
+        country_code:
+          type: [string, "null"]
+        country_name:
+          type: [string, "null"]
+        region_name:
+          type: [string, "null"]
+        city:
+          type: [string, "null"]
+        platform:
+          type: [string, "null"]
+          enum: [WINDOWS, LINUX, MACOS, IOS, ANDROID, WEB, OTHERS, null]
+        platform_version:
+          type: [string, "null"]
+        app_version:
+          type: [string, "null"]
+
+    EventRecordListResponse:
+      type: object
+      required: [start_time, end_time, data, next_cursor]
+      properties:
+        start_time:
+          type: integer
+        end_time:
+          type: integer
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/EventRecordItem"
+        next_cursor:
+          type: [string, "null"]
+          description: 下一页的游标；没有更多数据时为 null。
+      example:
+        start_time: 1760000000
+        end_time: 1762000000
+        data:
+          - event_name: checkout_clicked
+            event_id: 0b8d7c52-6a1e-4c1b-8a57-3f1f0d9b2e44
+            distinct_id: 9f1c2a7e-5b40-4a1d-9d3f-2c8e6b4a1f07
+            session_id: null
+            occurred_at: 1760000100
+            received_at: 1760000102
+            properties: { plan: pro }
+            ip: 203.0.113.0
+            user_agent: verhub-sdk-rust/0.2.9 MyApp/3.2.0
+            country_code: CN
+            country_name: 中国
+            region_name: 广东省
+            city: 深圳
+            platform: WINDOWS
+            platform_version: "11"
+            app_version: 3.2.0
+        next_cursor: 1760000100_cmg0a1b2c0000abcd1234efgh
 
     EventDefinitionItem:
       type: object

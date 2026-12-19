@@ -19,6 +19,7 @@ import { nowSeconds } from "../common/utils"
 import { resolveStatsRange, type StatsRange } from "../stats/bucket-utils"
 import { EventQueryDto } from "./dsl/schema"
 import { CreateDashboardCardDto, UpdateDashboardCardDto } from "./dto/dashboard-card.dto"
+import { QueryEventRecordsDto } from "./dto/query-event-records.dto"
 import { PurgeEventsDto } from "./dto/purge-events.dto"
 import {
   CreateEventDefinitionDto,
@@ -36,6 +37,7 @@ import { EventsDefinitionsService } from "./events-definitions.service"
 import { EventsIngestService } from "./events-ingest.service"
 import { EventsPurgeService } from "./events-purge.service"
 import { EventsQueryService } from "./events-query.service"
+import { EventsRecordsService } from "./events-records.service"
 import { EventsStatsService } from "./events-stats.service"
 
 /**
@@ -55,6 +57,7 @@ export class EventsAdminController {
     private readonly dashboardService: EventsDashboardService,
     private readonly ingestService: EventsIngestService,
     private readonly purgeService: EventsPurgeService,
+    private readonly recordsService: EventsRecordsService,
   ) {}
 
   /**
@@ -103,6 +106,15 @@ export class EventsAdminController {
   ) {
     await this.definitionsService.remove(projectKey, definitionId)
     return { success: true }
+  }
+
+  /** 逐条读取事件明细，按发生时间正序游标分页。 */
+  @Get("records")
+  @RequireApiScope("events:read")
+  async listRecords(@Param("projectKey") projectKey: string, @Query() query: QueryEventRecordsDto) {
+    const range = this.resolveRange(query)
+    const page = await this.recordsService.findPage(projectKey, range, query)
+    return { start_time: range.startTime, end_time: range.endTime, ...page }
   }
 
   @Get("stats/overview")

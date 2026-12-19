@@ -38,4 +38,9 @@ export class UpdateTranslationConfigDto {
   @IsString()
   @MaxLength(8192)
   system_prompt?: string
+
+  /** GitHub Webhook 新建版本后自动翻译更新说明并入库。 */
+  @IsOptional()
+  @IsBoolean()
+  auto_translate_versions?: boolean
 }

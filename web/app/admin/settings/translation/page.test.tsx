@@ -48,6 +48,7 @@ const CONFIGURED: TranslationConfigView = {
   system_prompt: null,
   builtin_system_prompt: BUILTIN_PROMPT,
   prompt_variables: ["target_locale", "target_label", "source_locale"],
+  auto_translate_versions: false,
   request_url: "https://api.openai.com/v1/chat/completions",
   updated_at: 1785196800,
 }
@@ -80,6 +81,30 @@ beforeEach(() => {
 })
 
 describe("TranslationSettingsPage", () => {
+  it("自动翻译默认关闭，勾选后随配置一起保存", async () => {
+    const user = userEvent.setup()
+    render(React.createElement(TranslationSettingsPage))
+
+    const toggle = await screen.findByRole("checkbox", { name: /新版本自动翻译更新说明/ })
+    expect(toggle).not.toBeChecked()
+    await user.click(toggle)
+    await user.click(screen.getByRole("button", { name: /保存配置/ }))
+
+    await waitFor(() => {
+      expect(mockedUpdateConfig).toHaveBeenCalledWith(
+        "token",
+        expect.objectContaining({ auto_translate_versions: true }),
+      )
+    })
+  })
+
+  it("总开关关着时自动翻译不可勾选", async () => {
+    mockedGetConfig.mockResolvedValue(EMPTY)
+    render(React.createElement(TranslationSettingsPage))
+
+    expect(await screen.findByRole("checkbox", { name: /新版本自动翻译更新说明/ })).toBeDisabled()
+  })
+
   it("shows the stored config and the api key fingerprint instead of the key", async () => {
     render(React.createElement(TranslationSettingsPage))
 

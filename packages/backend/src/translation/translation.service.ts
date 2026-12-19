@@ -10,6 +10,7 @@ import { buildUserMessage, TRANSLATION_TEST_SAMPLE } from "./translation-prompt"
 import { callTranslationProvider, resolveRequestUrl } from "./translation-provider"
 import {
   MAX_TRANSLATION_INPUT_CHARS,
+  TRANSLATED_FIELD_MAX_LENGTH,
   TRANSLATION_KIND_FIELDS,
   type TranslationKind,
   type TranslationResult,
@@ -25,8 +26,8 @@ export class TranslationService {
   ) {}
 
   /**
-   * 把一条内容的若干字段译成目标语言。结果只回给调用方，不写库 ——
-   * 机器译文得由人过一眼再保存，后台按钮拿它填草稿。
+   * 把一条内容的若干字段译成目标语言。结果只回给调用方，不写库：后台按钮拿它填
+   * 草稿，由人过一眼再保存；无人值守的入库只有 VersionAutoTranslateService 一处。
    */
   async translate(projectKey: string, dto: TranslateDto): Promise<TranslationResult> {
     const canonicalKey = await this.projectResolver.resolveCanonicalKeyOrThrow(projectKey)
@@ -208,10 +209,21 @@ function parseTranslated(text: string, expectedKeys: string[]): Record<string, s
     if (typeof value !== "string") {
       throw new BadGatewayException(`模型的回包缺少字段 ${key}：${preview(text)}`)
     }
-    result[key] = value
+    result[key] = clampField(key, value)
   }
 
   return result
+}
+
+/** 截到可保存的长度，以省略号标出，提醒审校的人补全。 */
+function clampField(key: string, value: string): string {
+  const max = TRANSLATED_FIELD_MAX_LENGTH[key]
+  const trimmed = value.trim()
+  if (max === undefined || trimmed.length <= max) {
+    return value
+  }
+  // 截断点可能落在代理对中间，去掉剩下的半个字符。
+  return `${trimmed.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`
 }
 
 function stripCodeFence(text: string): string {

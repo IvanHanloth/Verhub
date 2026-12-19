@@ -161,6 +161,32 @@ export function toFormTranslations(
   )
 }
 
+/** 相对打开表单时改动过的语言，含被清空的。 */
+export function changedTranslationLocales(
+  opened: VersionFormState["translations"],
+  current: VersionFormState["translations"],
+): string[] {
+  const text = (value: { title: string; content: string } | undefined) =>
+    JSON.stringify([value?.title.trim() ?? "", value?.content.trim() ?? ""])
+  return [...new Set([...Object.keys(opened), ...Object.keys(current)])].filter(
+    (locale) => text(opened[locale]) !== text(current[locale]),
+  )
+}
+
+/**
+ * 后端按整个集合替换译文，而服务端可能在表单打开期间多出自动翻译的语言。
+ * 改动过的语言取表单的值，其余取服务端最新的值。
+ */
+export function mergeTranslations(
+  latest: VersionTranslation[] | undefined,
+  current: VersionFormState["translations"],
+  changed: string[],
+): VersionTranslation[] {
+  const untouched = (latest ?? []).filter((item) => !changed.includes(item.locale))
+  const edited = toTranslationList(current).filter((item) => changed.includes(item.locale))
+  return [...untouched, ...edited]
+}
+
 type ParsedComparableVersion = {
   core: number[]
   preTag: "alpha" | "beta" | "rc" | null

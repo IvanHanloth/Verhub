@@ -1895,6 +1895,7 @@ class AdminApi:
         model: Any = UNSET,
         custom_prompt: Any = UNSET,
         system_prompt: Any = UNSET,
+        auto_translate_versions: Any = UNSET,
     ) -> TranslationConfig:
         """
         部分更新，只修改传入的字段。
@@ -1906,6 +1907,7 @@ class AdminApi:
         :param model: 模型名
         :param custom_prompt: 是否启用自定义提示词；关闭时 system_prompt 被忽略
         :param system_prompt: 自定义系统提示词
+        :param auto_translate_versions: GitHub Webhook 新建版本后是否自动翻译更新说明并入库
         :return: 更新后的配置
         """
         return self._http.request(
@@ -1920,6 +1922,7 @@ class AdminApi:
                     "model": model,
                     "custom_prompt": custom_prompt,
                     "system_prompt": system_prompt,
+                    "auto_translate_versions": auto_translate_versions,
                 }
             ),
             auth=True,

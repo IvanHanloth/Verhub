@@ -27,7 +27,13 @@ import {
 } from "@/components/common/data-table"
 import { ApiReferenceDrawer } from "@/components/docs/api-reference-drawer"
 import { SegmentedButton, SegmentedGroup } from "@/components/common/settings-fields"
-import { TranslateButton, useTranslationEnabled } from "@/components/common/translate-button"
+import {
+  TranslateAllButton,
+  TranslateButton,
+  translatingIcon,
+  useContentTranslation,
+  useTranslationEnabled,
+} from "@/components/common/translate-button"
 import { MarkdownEditor } from "@/components/markdown/markdown-editor"
 import {
   createAnnouncement,
@@ -189,6 +195,7 @@ function AnnouncementFormFields({
   theme = "dark",
   projectKey = null,
   translationEnabled = false,
+  onTranslatingChange,
 }: {
   form: AnnouncementFormState
   setForm: React.Dispatch<React.SetStateAction<AnnouncementFormState>>
@@ -198,6 +205,8 @@ function AnnouncementFormFields({
   /** AI 翻译按钮要按项目校验目标语言，没有项目就不显示按钮。 */
   projectKey?: string | null
   translationEnabled?: boolean
+  /** 有语言正在翻译时通知外层禁用保存。须传稳定引用。 */
+  onTranslatingChange?: (busy: boolean) => void
 }) {
   // 默认内容页用空串标识，与任何真实 locale 都不会撞。
   const [activeLocale, setActiveLocale] = React.useState("")
@@ -221,42 +230,62 @@ function AnnouncementFormFields({
     ? validateComparableVersion(form.max_comparable_version)
     : null
 
-  function updateTranslation(patch: { title?: string; content?: string; is_hidden?: boolean }) {
+  function updateTranslation(
+    locale: string,
+    patch: { title?: string; content?: string; is_hidden?: boolean },
+  ) {
     setForm((prev) => {
-      const previous = prev.translations[currentLocale] ?? {
+      const previous = prev.translations[locale] ?? {
         title: "",
         content: "",
         is_hidden: false,
       }
       return {
         ...prev,
-        translations: { ...prev.translations, [currentLocale]: { ...previous, ...patch } },
+        translations: { ...prev.translations, [locale]: { ...previous, ...patch } },
       }
     })
   }
 
+  const translation = useContentTranslation({
+    enabled: translationEnabled,
+    projectKey,
+    kind: "announcement",
+    source: { title: form.title, content: form.content },
+    hasDraft: (locale) => {
+      const item = form.translations[locale]
+      return Boolean(item?.title.trim() || item?.content.trim())
+    },
+    onTranslated: updateTranslation,
+    onBusyChange: onTranslatingChange,
+  })
+
   return (
     <>
       {locales.length > 0 ? (
-        <SegmentedGroup role="tablist" className="flex w-full flex-wrap text-sm">
-          <SegmentedButton
-            role="tab"
-            grow
-            active={currentLocale === ""}
-            onClick={() => setActiveLocale("")}
-            label="默认内容"
-          />
-          {locales.map((item) => (
+        <>
+          <SegmentedGroup role="tablist" className="flex w-full flex-wrap text-sm">
             <SegmentedButton
-              key={item.locale}
               role="tab"
               grow
-              active={currentLocale === item.locale}
-              onClick={() => setActiveLocale(item.locale)}
-              label={item.label ? `${item.label}（${item.locale}）` : item.locale}
+              active={currentLocale === ""}
+              onClick={() => setActiveLocale("")}
+              label="默认内容"
             />
-          ))}
-        </SegmentedGroup>
+            {locales.map((item) => (
+              <SegmentedButton
+                key={item.locale}
+                role="tab"
+                grow
+                active={currentLocale === item.locale}
+                onClick={() => setActiveLocale(item.locale)}
+                icon={translatingIcon(translation, item.locale)}
+                label={item.label ? `${item.label}（${item.locale}）` : item.locale}
+              />
+            ))}
+          </SegmentedGroup>
+          <TranslateAllButton translation={translation} locales={locales} />
+        </>
       ) : null}
 
       {currentLocale ? (
@@ -266,48 +295,47 @@ function AnnouncementFormFields({
               标题与正文各自留空即沿用默认内容。
               其余字段（平台、置顶、时间、版本范围等）只在默认内容页设置，对所有语言生效。
             </p>
-            <TranslateButton
-              enabled={translationEnabled}
-              projectKey={projectKey}
-              kind="announcement"
-              targetLocale={currentLocale}
-              source={{ title: form.title, content: form.content }}
-              hasDraft={Boolean(draft.title.trim() || draft.content.trim())}
-              onTranslated={(fields) => updateTranslation(fields)}
-            />
+            <TranslateButton translation={translation} locale={currentLocale} />
           </div>
 
-          <label
-            className={`inline-flex items-center gap-2 text-sm ${textClassName}`}
-            key={`hidden-${currentLocale}`}
-          >
-            <input
-              type="checkbox"
-              checked={draft.is_hidden}
-              onChange={(event) => updateTranslation({ is_hidden: event.target.checked })}
-              className="size-4"
-            />
-            在 {currentLocale} 下隐藏这条公告
-          </label>
+          {/* 翻译期间锁住这一页：结果会整条覆盖，此时输入的内容保不住。 */}
+          <fieldset disabled={translation.isBusy(currentLocale)} className="contents">
+            <label
+              className={`inline-flex items-center gap-2 text-sm ${textClassName}`}
+              key={`hidden-${currentLocale}`}
+            >
+              <input
+                type="checkbox"
+                checked={draft.is_hidden}
+                onChange={(event) =>
+                  updateTranslation(currentLocale, { is_hidden: event.target.checked })
+                }
+                className="size-4"
+              />
+              在 {currentLocale} 下隐藏这条公告
+            </label>
 
-          <label className="space-y-1 text-sm">
-            <span className="text-slate-700 dark:text-slate-300">译文标题</span>
-            <input
-              type="text"
-              value={draft.title}
-              onChange={(event) => updateTranslation({ title: event.target.value })}
+            <label className="space-y-1 text-sm">
+              <span className="text-slate-700 dark:text-slate-300">译文标题</span>
+              <input
+                type="text"
+                value={draft.title}
+                onChange={(event) =>
+                  updateTranslation(currentLocale, { title: event.target.value })
+                }
+                className={inputClassName}
+                maxLength={128}
+              />
+            </label>
+
+            <MarkdownEditor
+              label="译文内容"
+              value={draft.content}
+              onChange={(value) => updateTranslation(currentLocale, { content: value })}
+              rows={6}
               className={inputClassName}
-              maxLength={128}
             />
-          </label>
-
-          <MarkdownEditor
-            label="译文内容"
-            value={draft.content}
-            onChange={(value) => updateTranslation({ content: value })}
-            rows={6}
-            className={inputClassName}
-          />
+          </fieldset>
         </>
       ) : (
         <>
@@ -488,6 +516,7 @@ export function AnnouncementsDashboard() {
   // 项目注册的语言，决定公告弹窗里出现哪些语言页签。
   const [locales, setLocales] = React.useState<ProjectLocaleItem[]>([])
   const translationEnabled = useTranslationEnabled(token)
+  const [translating, setTranslating] = React.useState(false)
   const handleEditOpenChange = useUnsavedChangesGuard({
     open: editDialogOpen,
     onOpenChange: setEditDialogOpen,
@@ -993,7 +1022,7 @@ export function AnnouncementsDashboard() {
         submitLabel="发布公告"
         submitIcon={<Plus className="size-4" />}
         submitting={submitLoading}
-        submitDisabled={!selectedProjectKey}
+        submitDisabled={!selectedProjectKey || translating}
         onSubmit={() => void handleCreate()}
         formValue={form}
       >
@@ -1004,6 +1033,7 @@ export function AnnouncementsDashboard() {
           theme="light"
           projectKey={selectedProjectKey}
           translationEnabled={translationEnabled}
+          onTranslatingChange={setTranslating}
         />
       </AdminFormDialog>
 
@@ -1023,6 +1053,7 @@ export function AnnouncementsDashboard() {
                 theme="light"
                 projectKey={selectedProjectKey}
                 translationEnabled={translationEnabled}
+                onTranslatingChange={setTranslating}
               />
             </div>
           </DialogBody>
@@ -1033,7 +1064,7 @@ export function AnnouncementsDashboard() {
             </Button>
             <Button
               type="button"
-              disabled={savingEdit || !editingId}
+              disabled={savingEdit || !editingId || translating}
               onClick={() => void handleSaveEdit()}
             >
               <Save className="size-4" />

@@ -2398,7 +2398,7 @@ class AdminApi {
    *
    * base_url 只填路径前缀（如 https://api.openai.com/v1），后缀按 provider 固定拼接。
    *
-   * @param {{enabled?: boolean, provider?: "openai"|"anthropic", base_url?: string, api_key?: string, model?: string, custom_prompt?: boolean, system_prompt?: string}} input 要改的字段
+   * @param {{enabled?: boolean, provider?: "openai"|"anthropic", base_url?: string, api_key?: string, model?: string, custom_prompt?: boolean, system_prompt?: string, auto_translate_versions?: boolean}} input 要改的字段
    */
   updateTranslationConfig(input) {
     return this.http.request("PUT", "/admin/translation", {

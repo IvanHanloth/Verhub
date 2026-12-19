@@ -158,11 +158,16 @@ describe("AnnouncementsDashboard", () => {
     expect(within(dialog).getByLabelText("译文内容")).toHaveValue("Down on Saturday")
 
     // 默认内容整条一起送出，标题与正文的用词才对得上
-    expect(mockedTranslateContent).toHaveBeenCalledWith("valid-token", "verhub", {
-      kind: "announcement",
-      target_locale: "en-US",
-      fields: { title: "维护通知", content: "本周六停机维护" },
-    })
+    expect(mockedTranslateContent).toHaveBeenCalledWith(
+      "valid-token",
+      "verhub",
+      {
+        kind: "announcement",
+        target_locale: "en-US",
+        fields: { title: "维护通知", content: "本周六停机维护" },
+      },
+      expect.any(AbortSignal),
+    )
     // 译文只进草稿，保存仍要人点
     expect(mockedCreateAnnouncement).not.toHaveBeenCalled()
   })

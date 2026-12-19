@@ -381,6 +381,8 @@ export type TranslationConfig = {
   builtin_system_prompt: string
   /** 提示词可用变量名清单。 */
   prompt_variables: string[]
+  /** GitHub Webhook 新建版本后自动翻译更新说明并入库；enabled 关闭时不起作用。 */
+  auto_translate_versions: boolean
   /** 按当前协议拼出的完整请求地址，供核对 base_url 的填法。 */
   request_url: string | null
   updated_at: number | null
@@ -397,6 +399,7 @@ export type UpdateTranslationConfigInput = {
   model?: string
   custom_prompt?: boolean
   system_prompt?: string
+  auto_translate_versions?: boolean
 }
 
 /** 测试连接的结果。上游失败也是 200，原因在 error 里。 */

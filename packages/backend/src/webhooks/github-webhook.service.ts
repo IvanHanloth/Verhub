@@ -24,6 +24,7 @@ import { PrismaService } from "../database/prisma.service"
 import { ProjectResolverService } from "../database/project-resolver.service"
 import { nowSeconds } from "../common/utils"
 import { FileIngestService } from "../files/file-ingest.service"
+import { VersionAutoTranslateService } from "../translation/version-auto-translate.service"
 import { compareComparableVersions, parseComparableVersion } from "../versions/version-comparator"
 import { normalizeVersionTag, toGithubReleaseDownloadLinks } from "../versions/version-mapping"
 import { VersionsService } from "../versions/versions.service"
@@ -55,6 +56,7 @@ export class GithubWebhookService {
     private readonly versionsService: VersionsService,
     private readonly projectResolver: ProjectResolverService,
     private readonly fileIngest: FileIngestService,
+    private readonly autoTranslate: VersionAutoTranslateService,
   ) {}
 
   async handleDelivery(input: {
@@ -176,6 +178,11 @@ export class GithubWebhookService {
     this.logger.log(
       `[webhook][github] ${created ? "created" : "updated"} project=${projectKey} version=${item.version} action=${action}`,
     )
+
+    // 一次发布会连续投递 created / published / released，只有真正建出版本的那次触发翻译。
+    if (created) {
+      this.autoTranslate.enqueue(projectKey, item.id)
+    }
 
     const mirror = await this.fileIngest
       .mirrorIfEnabled(

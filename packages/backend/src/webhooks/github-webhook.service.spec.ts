@@ -49,14 +49,16 @@ function createService(overrides?: { secret?: string | null }) {
   prisma.version.findFirst.mockResolvedValue(null)
 
   const fileIngest = createFileIngestMock()
+  const autoTranslate = { enqueue: jest.fn() }
   const service = new GithubWebhookService(
     prisma as never,
     versionsService as never,
     makeResolver(prisma),
     fileIngest as never,
+    autoTranslate as never,
   )
 
-  return { service, prisma, versionsService, fileIngest }
+  return { service, prisma, versionsService, fileIngest, autoTranslate }
 }
 
 /** Build a signed delivery the way GitHub would. */
@@ -147,6 +149,27 @@ describe("GithubWebhookService", () => {
         download_links: [{ url: mirrored, name: "verhub-win.zip", kind: "file" }],
       }),
     )
+  })
+
+  it("hands a newly created version to auto translation", async () => {
+    const { service, autoTranslate } = createService()
+
+    await service.handleDelivery(delivery(RELEASE_EVENT))
+
+    expect(autoTranslate.enqueue).toHaveBeenCalledTimes(1)
+    expect(autoTranslate.enqueue).toHaveBeenCalledWith("verhub", "version-1")
+  })
+
+  it("does not translate again when the delivery only updates a version", async () => {
+    const { service, versionsService, autoTranslate } = createService()
+    versionsService.upsertByVersion.mockResolvedValue({
+      item: { id: "version-1", version: "1.4.0" },
+      created: false,
+    })
+
+    await service.handleDelivery(delivery({ ...RELEASE_EVENT, action: "edited" }))
+
+    expect(autoTranslate.enqueue).not.toHaveBeenCalled()
   })
 
   it("queues original asset urls for mirroring and reports the count", async () => {

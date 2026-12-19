@@ -281,28 +281,31 @@ model TermsDocument {
 /// 实例级 AI 翻译配置（单例）。后台译文编辑处的「AI 翻译」按钮用它调上游模型。
 ///
 /// 上游凭据必须由部署方自己填：Verhub 是自部署产品，不内置任何厂商的地址与 key。
-/// 译文永远只回给后台当草稿，不经这里入库——机器译文得有人过一眼才算数。
+/// 手动翻译的译文只回给后台当草稿，由人过一眼再保存；只有打开 autoTranslateVersions 才会直接入库。
 model TranslationConfig {
-  id                String  @id @default("default")
+  id                    String  @id @default("default")
   /// 总闸。关掉时翻译端点一律拒绝，后台也不显示翻译按钮，凭据留着不动。
-  enabled           Boolean @default(false)
+  enabled               Boolean @default(false)
   /// 上游协议，取值见 TRANSLATION_PROVIDERS：
   /// openai（POST {baseUrl}/chat/completions）或 anthropic（POST {baseUrl}/v1/messages）。
-  provider          String  @default("openai")
+  provider              String  @default("openai")
   /// 路径前缀，如 https://api.openai.com/v1。后缀按 provider 固定拼接，
   /// 不替管理员猜写法（同 ProjectLocale 不做 BCP 47 规范化的理由）。
-  baseUrl           String?
+  baseUrl               String?
   /// API key 加密后的密文，格式 v1:<iv>:<tag>:<data>，见 secret-box。
   /// 自建 Ollama / vLLM 常常无鉴权，留空即请求不带鉴权头，不算配置不全。
-  apiKeyEncrypted   String?
-  apiKeyFingerprint String?
-  apiKeyUpdatedAt   Int?
-  model             String?
+  apiKeyEncrypted       String?
+  apiKeyFingerprint     String?
+  apiKeyUpdatedAt       Int?
+  model                 String?
   /// 关掉时忽略下面的 systemPrompt，一律用内置提示词；打开才让自定义值生效。
   /// 有这个开关，管理员把提示词改坏后不必逐字删回内置文案。
-  customPrompt      Boolean @default(false)
-  systemPrompt      String?
-  updatedAt         Int     @default(dbgenerated("CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)"))
+  customPrompt          Boolean @default(false)
+  systemPrompt          String?
+  /// GitHub Webhook 新建版本后，后台自动把更新说明译成项目注册的各语言并直接入库。
+  /// 受 enabled 约束：总闸关着时这个开关不起作用。
+  autoTranslateVersions Boolean @default(false)
+  updatedAt             Int     @default(dbgenerated("CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)"))
 }
 
 /// 项目级 GitHub 集成配置（GitHub App 相关功能，一项目一行，按需创建）。

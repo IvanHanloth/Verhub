@@ -830,6 +830,8 @@ class TranslationConfig(TypedDict):
     builtin_system_prompt: str
     #: 提示词可用变量名清单。
     prompt_variables: List[str]
+    #: GitHub Webhook 新建版本后自动翻译更新说明并入库；enabled 为 False 时不起作用。
+    auto_translate_versions: bool
     #: 按当前协议拼出的完整请求地址，供核对 base_url 的填法。
     request_url: Optional[str]
     updated_at: Optional[int]

@@ -6,7 +6,12 @@ import { toast } from "sonner"
 import { FilePickerButton } from "@/components/files/file-picker-button"
 import { MarkdownEditor } from "@/components/markdown/markdown-editor"
 import { SegmentedButton, SegmentedGroup } from "@/components/common/settings-fields"
-import { TranslateButton } from "@/components/common/translate-button"
+import {
+  TranslateAllButton,
+  TranslateButton,
+  translatingIcon,
+  useContentTranslation,
+} from "@/components/common/translate-button"
 import type { ProjectLocaleItem } from "@/lib/projects-api"
 
 import { platformOptions, type VersionFormState } from "./version-form-utils"
@@ -31,6 +36,8 @@ type VersionFormFieldsProps = {
   /** AI 翻译按钮要按项目校验目标语言，没有项目就不显示按钮。 */
   projectKey?: string | null
   translationEnabled?: boolean
+  /** 有语言正在翻译时通知外层禁用保存。须传稳定引用。 */
+  onTranslatingChange?: (busy: boolean) => void
 }
 
 /**
@@ -45,6 +52,7 @@ export function VersionFormFields({
   locales = [],
   projectKey = null,
   translationEnabled = false,
+  onTranslatingChange,
 }: VersionFormFieldsProps) {
   // 默认内容页用空串标识，与任何真实 locale 都不会撞。
   const [activeLocale, setActiveLocale] = React.useState("")
@@ -77,37 +85,54 @@ export function VersionFormFields({
     toast.success(`已添加 ${name}。`)
   }
 
-  function updateTranslation(patch: { title?: string; content?: string }) {
+  function updateTranslation(locale: string, patch: { title?: string; content?: string }) {
     setForm((prev) => {
-      const previous = prev.translations[currentLocale] ?? { title: "", content: "" }
+      const previous = prev.translations[locale] ?? { title: "", content: "" }
       return {
         ...prev,
-        translations: { ...prev.translations, [currentLocale]: { ...previous, ...patch } },
+        translations: { ...prev.translations, [locale]: { ...previous, ...patch } },
       }
     })
   }
 
+  const translation = useContentTranslation({
+    enabled: translationEnabled,
+    projectKey,
+    kind: "version",
+    source: { title: form.title, content: form.content },
+    hasDraft: (locale) => {
+      const item = form.translations[locale]
+      return Boolean(item?.title.trim() || item?.content.trim())
+    },
+    onTranslated: updateTranslation,
+    onBusyChange: onTranslatingChange,
+  })
+
   const localeTabs =
     locales.length > 0 ? (
-      <SegmentedGroup role="tablist" className="flex w-full flex-wrap text-sm">
-        <SegmentedButton
-          role="tab"
-          grow
-          active={currentLocale === ""}
-          onClick={() => setActiveLocale("")}
-          label="默认内容"
-        />
-        {locales.map((item) => (
+      <>
+        <SegmentedGroup role="tablist" className="flex w-full flex-wrap text-sm">
           <SegmentedButton
-            key={item.locale}
             role="tab"
             grow
-            active={currentLocale === item.locale}
-            onClick={() => setActiveLocale(item.locale)}
-            label={item.label ? `${item.label}（${item.locale}）` : item.locale}
+            active={currentLocale === ""}
+            onClick={() => setActiveLocale("")}
+            label="默认内容"
           />
-        ))}
-      </SegmentedGroup>
+          {locales.map((item) => (
+            <SegmentedButton
+              key={item.locale}
+              role="tab"
+              grow
+              active={currentLocale === item.locale}
+              onClick={() => setActiveLocale(item.locale)}
+              icon={translatingIcon(translation, item.locale)}
+              label={item.label ? `${item.label}（${item.locale}）` : item.locale}
+            />
+          ))}
+        </SegmentedGroup>
+        <TranslateAllButton translation={translation} locales={locales} />
+      </>
     ) : null
 
   if (currentLocale) {
@@ -120,36 +145,31 @@ export function VersionFormFields({
             标题与更新内容各自留空即沿用默认内容。其余字段（版本号、下载地址、平台、开关等）
             只在默认内容页设置，对所有语言生效。
           </p>
-          <TranslateButton
-            enabled={translationEnabled}
-            projectKey={projectKey}
-            kind="version"
-            targetLocale={currentLocale}
-            source={{ title: form.title, content: form.content }}
-            hasDraft={Boolean(draft.title.trim() || draft.content.trim())}
-            onTranslated={(fields) => updateTranslation(fields)}
-          />
+          <TranslateButton translation={translation} locale={currentLocale} />
         </div>
 
-        <label className="space-y-1 text-sm">
-          <span className="text-slate-700 dark:text-slate-300">译文标题</span>
-          <input
-            type="text"
-            value={draft.title}
-            onChange={(event) => updateTranslation({ title: event.target.value })}
-            className={FIELD_CLASS}
-            maxLength={128}
-          />
-        </label>
+        {/* 翻译期间锁住这一页：结果会整条覆盖，此时输入的内容保不住。 */}
+        <fieldset disabled={translation.isBusy(currentLocale)} className="contents">
+          <label className="space-y-1 text-sm">
+            <span className="text-slate-700 dark:text-slate-300">译文标题</span>
+            <input
+              type="text"
+              value={draft.title}
+              onChange={(event) => updateTranslation(currentLocale, { title: event.target.value })}
+              className={FIELD_CLASS}
+              maxLength={128}
+            />
+          </label>
 
-        <MarkdownEditor
-          key={`content-${currentLocale}`}
-          label="译文更新内容"
-          value={draft.content}
-          onChange={(value) => updateTranslation({ content: value })}
-          rows={4}
-          className={FIELD_CLASS}
-        />
+          <MarkdownEditor
+            key={`content-${currentLocale}`}
+            label="译文更新内容"
+            value={draft.content}
+            onChange={(value) => updateTranslation(currentLocale, { content: value })}
+            rows={4}
+            className={FIELD_CLASS}
+          />
+        </fieldset>
       </>
     )
   }

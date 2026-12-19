@@ -31,6 +31,16 @@ export const TRANSLATION_KIND_FIELDS: Record<TranslationKind, readonly string[]>
 }
 
 /**
+ * 译文的长度上限，与各译文 DTO 的 MaxLength 一致。译文常比原文长，
+ * 超出的不截断就无法保存。未列出的字段不限长度。
+ */
+export const TRANSLATED_FIELD_MAX_LENGTH: Readonly<Record<string, number>> = {
+  title: 128,
+  name: 128,
+  description: 1024,
+}
+
+/**
  * 一次翻译请求里所有字段值加起来的字符数上限。
  *
  * 这**不是**入库校验——公告正文本身不限长度。它限的是往外发的付费请求：
@@ -60,6 +70,8 @@ export type TranslationConfigView = {
   builtin_system_prompt: string
   /** 提示词可用变量清单，UI 直接渲染，避免前端抄一份。 */
   prompt_variables: string[]
+  /** GitHub Webhook 新建版本后自动翻译更新说明并入库。enabled 关着时不起作用。 */
+  auto_translate_versions: boolean
   /** 按当前 provider 与 base_url 拼出的完整请求地址，供管理员核对填法。 */
   request_url: string | null
   updated_at: number | null

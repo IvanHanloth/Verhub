@@ -4,6 +4,8 @@ import {
   emptyVersionForm,
   parseDownloadLinks,
   parseJsonInput,
+  changedTranslationLocales,
+  mergeTranslations,
   toCreateInput,
   toDateTimeLocal,
   toTimestampSeconds,
@@ -94,6 +96,23 @@ describe("parseDownloadLinks", () => {
 
   it("throws on non-array", () => {
     expect(() => parseDownloadLinks('{"url":"x"}')).toThrow("download_links 必须是数组")
+  })
+})
+
+describe("mergeTranslations", () => {
+  it("drops a locale the user cleared even if the server still has it", () => {
+    const opened = { en: { title: "a", content: "" } }
+    const current = { en: { title: " ", content: "" } }
+    const changed = changedTranslationLocales(opened, current)
+
+    expect(changed).toEqual(["en"])
+    expect(
+      mergeTranslations([{ locale: "en", title: "a", content: null }], current, changed),
+    ).toEqual([])
+  })
+
+  it("ignores locales that were only looked at", () => {
+    expect(changedTranslationLocales({}, { en: { title: "", content: "" } })).toEqual([])
   })
 })
 

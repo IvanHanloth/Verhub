@@ -91,6 +91,7 @@ export default function TranslationSettingsPage() {
   const [model, setModel] = React.useState("")
   const [customPrompt, setCustomPrompt] = React.useState(false)
   const [systemPrompt, setSystemPrompt] = React.useState("")
+  const [autoTranslateVersions, setAutoTranslateVersions] = React.useState(false)
 
   const applyConfig = React.useCallback((view: TranslationConfigView) => {
     setConfig(view)
@@ -100,6 +101,7 @@ export default function TranslationSettingsPage() {
     setModel(view.model ?? "")
     setCustomPrompt(view.custom_prompt)
     setSystemPrompt(view.system_prompt ?? view.builtin_system_prompt)
+    setAutoTranslateVersions(view.auto_translate_versions)
     setApiKey(EMPTY_API_KEY_STATE)
   }, [])
 
@@ -153,6 +155,7 @@ export default function TranslationSettingsPage() {
         // Key 没动过就不回传，动过才写：空串表示清除。
         ...(hasApiKeyChange(apiKey) ? { api_key: toApiKeyPayload(apiKey) ?? "" } : {}),
         custom_prompt: customPrompt,
+        auto_translate_versions: autoTranslateVersions,
         // 关掉自定义时不回传提示词：留着库里的旧值，重新打开开关还能接着改。
         ...(customPrompt ? { system_prompt: systemPrompt } : {}),
       })
@@ -216,7 +219,7 @@ export default function TranslationSettingsPage() {
     <section className="space-y-5">
       <AdminPageHeader
         title="AI 翻译设置"
-        description="配置后，公告与项目的译文编辑处会出现「AI 翻译」按钮，一键把默认内容译成当前语言。"
+        description="配置后，公告、版本与项目的译文编辑处会出现「AI 翻译」按钮，一键把默认内容译成当前语言或全部语言。"
         badge="Verhub Settings"
         icon={Languages}
       />
@@ -240,7 +243,7 @@ export default function TranslationSettingsPage() {
             <SectionHeading
               icon={<Languages className="size-4" />}
               title="上游模型"
-              description="Verhub 不内置任何厂商的凭据，请填写自己的 API 地址与 Key。译文只会填进后台的编辑框，不会自动保存。"
+              description="Verhub 不内置任何厂商的凭据，请填写自己的 API 地址与 Key。手动翻译的结果只填进编辑框，保存与否由你决定。"
               actions={
                 config.enabled && config.configured ? (
                   <StatusBadge tone="ok">已启用</StatusBadge>
@@ -351,6 +354,21 @@ export default function TranslationSettingsPage() {
 
           <AdminCard as="section" className="space-y-4">
             <SectionHeading
+              title="自动翻译"
+              description="无人值守的翻译，译文会直接保存并对客户端可见，没有人工检查这一步。"
+            />
+            <FeaturePanel
+              title="新版本自动翻译更新说明"
+              description="GitHub Webhook 同步到新版本后，在后台把标题与更新说明译成该项目注册的全部语言。已有的译文不会被覆盖，也不影响手动创建的版本。"
+              checked={autoTranslateVersions}
+              onCheckedChange={setAutoTranslateVersions}
+              disabled={!enabled}
+              disabledHint="需要先在上方启用 AI 翻译。"
+            />
+          </AdminCard>
+
+          <AdminCard as="section" className="space-y-4">
+            <SectionHeading
               title="提示词"
               description="内置提示词已经要求模型保留 Markdown 结构与占位符、只输出 JSON。除非有特殊的术语或语气要求，一般不需要改。"
             />
@@ -391,7 +409,7 @@ export default function TranslationSettingsPage() {
             </FeaturePanel>
           </AdminCard>
 
-          {/* 两张卡片是同一份配置，操作条只有一条：分别放按钮会让人以为各存各的。 */}
+          {/* 以上卡片是同一份配置，操作条只有一条：分别放按钮会让人以为各存各的。 */}
           <AdminCard as="section" className="flex flex-wrap items-center gap-2">
             <Button type="button" onClick={() => void handleSave()} disabled={busy}>
               {busy ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}

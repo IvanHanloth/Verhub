@@ -46,6 +46,7 @@ describe("GitHub webhook (e2e)", () => {
   const prismaMock = {
     // WebhooksModule pulls in AuthModule, whose bootstrap hook counts admins.
     user: { count: jest.fn() },
+    translationConfig: { findUnique: jest.fn().mockResolvedValue(null) },
     project: { findUnique: jest.fn(), findUniqueOrThrow: jest.fn(), update: jest.fn() },
     version: {
       findUnique: jest.fn(),

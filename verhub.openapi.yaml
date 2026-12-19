@@ -2138,6 +2138,10 @@ paths:
 
         `api_key` 可以留空：自建的 Ollama / vLLM 常常无鉴权，此时请求不带鉴权头。
         `custom_prompt` 关闭时 `system_prompt` 一律被忽略，使用内置提示词。
+
+        `auto_translate_versions` 打开后，GitHub Release Webhook 每**新建**一个带更新说明的版本，
+        后台就把它译成项目注册的各语言并直接入库，没有人工检查这一步。已有的译文不会被覆盖，
+        单个语言失败不影响其他语言，该语言照常回落默认内容。
       x-verhub-doc: true
       security:
         - BearerAuth: []
@@ -2207,7 +2211,7 @@ paths:
 
         `target_locale` 必须是该项目已注册的语言（同义标签同样算命中，大小写不敏感），
         返回的 `locale` 是注册表里的主标签。`fields` 的键取自 `kind` 的字段清单
-        （`announcement`：title / content；`project`：name / description），
+        （`announcement` 与 `version`：title / content；`project`：name / description），
         空值字段会被丢弃、不发给模型。
 
         AI 翻译未启用或配置不全时返回 400；上游不可达或回包不是预期的 JSON 时返回 502/503。
@@ -6589,11 +6593,12 @@ components:
 
     TranslationKind:
       type: string
-      enum: [announcement, project]
+      enum: [announcement, project, version]
       description: |
         待译内容的类型，决定允许的字段以及提示词里对内容形态的说明。
         - `announcement`：title（短标题）、content（Markdown 正文）
         - `project`：name（简短名称）、description（一句简介）
+        - `version`：title（版本标题）、content（Markdown 更新说明）
 
     TranslationConfigView:
       type: object
@@ -6611,6 +6616,7 @@ components:
           system_prompt,
           builtin_system_prompt,
           prompt_variables,
+          auto_translate_versions,
           request_url,
           updated_at,
         ]
@@ -6650,6 +6656,11 @@ components:
           items:
             type: string
           description: 提示词可用变量（`{{target_locale}}` 等），UI 直接渲染这份清单
+        auto_translate_versions:
+          type: boolean
+          description: |
+            GitHub Webhook 新建版本后，在后台把标题与更新说明译成项目注册的各语言并直接入库。
+            默认关闭；`enabled` 为 false 时不起作用。
         request_url:
           type: [string, "null"]
           description: 按当前协议与 `base_url` 拼出的完整请求地址，供管理员核对填法
@@ -6679,6 +6690,9 @@ components:
         system_prompt:
           type: string
           maxLength: 8192
+        auto_translate_versions:
+          type: boolean
+          description: GitHub Webhook 新建版本后是否自动翻译更新说明并入库
       example:
         enabled: true
         provider: openai
@@ -6753,7 +6767,9 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: 译文，键与请求中非空的字段一一对应
+          description: |
+            译文，键与请求中非空的字段一一对应。超出可保存长度的部分会截断并以「…」结尾：
+            title / name 为 128 字符，description 为 1024 字符，content 不限。
 
     FeedbackIssueTemplateSource:
       type: string

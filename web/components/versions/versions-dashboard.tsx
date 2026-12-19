@@ -52,6 +52,7 @@ import {
   importVersionsFromGithubReleases,
   listVersions,
   previewVersionFromGithubRelease,
+  getVersion,
   updateVersion,
   upsertVersionByVersion,
   type CheckVersionUpdateResponse,
@@ -59,6 +60,8 @@ import {
 } from "@/lib/versions-api"
 import {
   emptyVersionForm,
+  changedTranslationLocales,
+  mergeTranslations,
   toCreateInput,
   toFormTranslations,
   toDateTimeLocal,
@@ -181,10 +184,15 @@ export function VersionsDashboard() {
   const [syncLoading, setSyncLoading] = React.useState(false)
   const [editDialogOpen, setEditDialogOpen] = React.useState(false)
   const [editingVersionId, setEditingVersionId] = React.useState<string | null>(null)
+  /** 打开编辑弹窗时的译文，保存时据此判断哪些语言被改过。 */
+  const [openedTranslations, setOpenedTranslations] = React.useState<
+    VersionFormState["translations"]
+  >({})
   const [editForm, setEditForm] = React.useState<VersionFormState>(emptyVersionForm)
   const [savingEdit, setSavingEdit] = React.useState(false)
   const [locales, setLocales] = React.useState<ProjectLocaleItem[]>([])
   const translationEnabled = useTranslationEnabled(token)
+  const [translating, setTranslating] = React.useState(false)
   const [simulationCurrentVersion, setSimulationCurrentVersion] = React.useState("")
   const [simulationCurrentComparableVersion, setSimulationCurrentComparableVersion] =
     React.useState("")
@@ -360,6 +368,7 @@ export function VersionsDashboard() {
 
   function beginEdit(version: VersionItem) {
     setEditingVersionId(version.id)
+    setOpenedTranslations(toFormTranslations(version.translations))
     setEditForm({
       version: version.version,
       comparable_version: version.comparable_version ?? "",
@@ -412,7 +421,16 @@ export function VersionsDashboard() {
 
     setSavingEdit(true)
     try {
-      await updateVersion(token, selectedProjectKey, editingVersionId, toCreateInput(editForm))
+      const input = toCreateInput(editForm)
+      const changed = changedTranslationLocales(openedTranslations, editForm.translations)
+      if (changed.length === 0) {
+        // 不带这个字段，后端就不动已有译文。
+        delete input.translations
+      } else {
+        const latest = await getVersion(token, selectedProjectKey, editingVersionId)
+        input.translations = mergeTranslations(latest.translations, editForm.translations, changed)
+      }
+      await updateVersion(token, selectedProjectKey, editingVersionId, input)
       if (editForm.is_latest) {
         toast.success("版本已更新。之前的 latest 版本标记已自动重置。")
       } else {
@@ -1056,7 +1074,7 @@ export function VersionsDashboard() {
         submitLabel="发布版本"
         submitIcon={<Plus className="size-4" />}
         submitting={submitLoading}
-        submitDisabled={!selectedProjectKey}
+        submitDisabled={!selectedProjectKey || translating}
         onSubmit={() => void handleCreateVersion()}
         formValue={form}
         footerExtra={
@@ -1073,6 +1091,7 @@ export function VersionsDashboard() {
           locales={locales}
           projectKey={selectedProjectKey}
           translationEnabled={translationEnabled}
+          onTranslatingChange={setTranslating}
           versionFieldAction={
             selectedProject?.repo_url ? (
               <Button

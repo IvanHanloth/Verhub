@@ -143,6 +143,14 @@ export async function listVersions(
   })
 }
 
+export async function getVersion(
+  token: string,
+  projectKey: string,
+  versionId: string,
+): Promise<VersionItem> {
+  return requestJson<VersionItem>(`/admin/projects/${projectKey}/versions/${versionId}`, { token })
+}
+
 export async function createVersion(
   token: string,
   projectKey: string,

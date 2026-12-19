@@ -1674,6 +1674,10 @@ pub struct TranslationConfig {
     pub builtin_system_prompt: String,
     /// 提示词可用变量名清单。
     pub prompt_variables: Vec<String>,
+    /// GitHub Webhook 新建版本后自动翻译更新说明并入库；`enabled` 关闭时不起作用。
+    /// 旧版服务端不返回此字段，按关闭处理。
+    #[serde(default)]
+    pub auto_translate_versions: bool,
     /// 按当前协议拼出的完整请求地址，供核对 `base_url` 的填法。
     pub request_url: Option<String>,
     pub updated_at: Option<i64>,
@@ -1699,6 +1703,8 @@ pub struct UpdateTranslationConfigInput {
     pub custom_prompt: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_translate_versions: Option<bool>,
 }
 
 /// 测试连接的结果。上游失败也是 200，原因在 `error` 里。

@@ -312,3 +312,40 @@ describe("TranslationService", () => {
     })
   })
 })
+
+describe("TranslationService field limits", () => {
+  const originalFetch = global.fetch
+
+  afterEach(() => {
+    global.fetch = originalFetch
+  })
+
+  it("clamps fields that have a storage limit and leaves the rest alone", async () => {
+    const content = "c".repeat(5000)
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue(reply("openai", JSON.stringify({ title: "t".repeat(200), content })))
+
+    const { fields } = await createService().service.translate("verhub", {
+      kind: "version",
+      target_locale: "en",
+      fields: { title: "标题", content: "正文" },
+    })
+
+    expect(fields.title).toBe(`${"t".repeat(127)}…`)
+    expect(fields.content).toBe(content)
+  })
+
+  it("does not cut a surrogate pair in half", async () => {
+    const name = `${"n".repeat(126)}😀😀`
+    global.fetch = jest.fn().mockResolvedValue(reply("openai", JSON.stringify({ name })))
+
+    const { fields } = await createService().service.translate("verhub", {
+      kind: "project",
+      target_locale: "en",
+      fields: { name: "名称" },
+    })
+
+    expect(fields.name).toBe(`${"n".repeat(126)}…`)
+  })
+})

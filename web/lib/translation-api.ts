@@ -28,6 +28,8 @@ export type TranslationConfigView = {
   /** 内置提示词原文，用作「自定义提示词」编辑器的初值。 */
   builtin_system_prompt: string
   prompt_variables: string[]
+  /** GitHub Webhook 新建版本后自动翻译更新说明并直接保存。enabled 关着时不起作用。 */
+  auto_translate_versions: boolean
   /** 按当前协议拼出的完整请求地址，供核对 base_url 的填法。 */
   request_url: string | null
   updated_at: number | null
@@ -42,6 +44,7 @@ export type UpdateTranslationConfigInput = {
   model?: string
   custom_prompt?: boolean
   system_prompt?: string
+  auto_translate_versions?: boolean
 }
 
 /** 测试连接的结果。上游失败也是 200，原因在 error 里。 */

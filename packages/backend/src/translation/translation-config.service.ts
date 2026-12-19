@@ -26,6 +26,7 @@ type ConfigRecord = {
   model: string | null
   customPrompt: boolean
   systemPrompt: string | null
+  autoTranslateVersions: boolean
   updatedAt: number
 }
 
@@ -80,6 +81,10 @@ export class TranslationConfigService {
       data.systemPrompt = dto.system_prompt.trim() || null
     }
 
+    if (dto.auto_translate_versions !== undefined) {
+      data.autoTranslateVersions = dto.auto_translate_versions
+    }
+
     const updated = await this.prisma.translationConfig.upsert({
       where: { id: SINGLETON_ID },
       create: { id: SINGLETON_ID, ...data },
@@ -104,6 +109,7 @@ export class TranslationConfigService {
         model: null,
         customPrompt: false,
         systemPrompt: null,
+        autoTranslateVersions: false,
         updatedAt: nowSeconds(),
       },
     })
@@ -128,6 +134,12 @@ export class TranslationConfigService {
       model: record.model!,
       systemPrompt: effectivePrompt(record),
     }
+  }
+
+  /** 新版本是否该自动翻译。总闸没开或配置不全时开关不起作用。 */
+  async isVersionAutoTranslateActive(): Promise<boolean> {
+    const record = await this.find()
+    return Boolean(record?.enabled && record.autoTranslateVersions && isConfigured(record))
   }
 
   private find(): Promise<ConfigRecord | null> {
@@ -172,6 +184,7 @@ function toView(record: ConfigRecord | null): TranslationConfigView {
     system_prompt: record?.systemPrompt ?? null,
     builtin_system_prompt: BUILTIN_TRANSLATION_SYSTEM_PROMPT,
     prompt_variables: [...TRANSLATION_PROMPT_VARIABLES],
+    auto_translate_versions: record?.autoTranslateVersions ?? false,
     request_url: record?.baseUrl ? resolveRequestUrl(provider, record.baseUrl) : null,
     updated_at: record?.updatedAt ?? null,
   }

@@ -14,6 +14,7 @@ const DEFAULTS = {
   model: null,
   customPrompt: false,
   systemPrompt: null,
+  autoTranslateVersions: false,
   updatedAt: 1,
 }
 
@@ -186,5 +187,37 @@ describe("TranslationConfigService", () => {
     expect(view.configured).toBe(false)
     expect(view.has_api_key).toBe(false)
     expect(view.base_url).toBeNull()
+    expect(prisma.translationConfig.upsert.mock.calls[0]?.[0].update.autoTranslateVersions).toBe(
+      false,
+    )
+  })
+
+  it("version auto translation defaults to off and can be turned on", async () => {
+    const service = new TranslationConfigService(createPrismaMock() as never)
+
+    expect((await service.getView()).auto_translate_versions).toBe(false)
+    expect((await service.update({ auto_translate_versions: true })).auto_translate_versions).toBe(
+      true,
+    )
+  })
+
+  it.each([
+    { name: "all set", patch: {}, active: true },
+    { name: "switch off", patch: { autoTranslateVersions: false }, active: false },
+    { name: "master switch off", patch: { enabled: false }, active: false },
+    { name: "model missing", patch: { model: null }, active: false },
+  ])("version auto translation is active=$active when $name", async ({ patch, active }) => {
+    const service = new TranslationConfigService(
+      createPrismaMock({
+        ...DEFAULTS,
+        enabled: true,
+        autoTranslateVersions: true,
+        baseUrl: "http://localhost:11434/v1",
+        model: "qwen2.5",
+        ...patch,
+      }) as never,
+    )
+
+    expect(await service.isVersionAutoTranslateActive()).toBe(active)
   })
 })

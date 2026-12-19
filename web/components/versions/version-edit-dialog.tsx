@@ -35,6 +35,8 @@ export function VersionEditDialog({
   projectKey,
   translationEnabled,
 }: VersionEditDialogProps) {
+  const [translating, setTranslating] = React.useState(false)
+
   return (
     <AdminFormDialog
       open={open}
@@ -44,7 +46,7 @@ export function VersionEditDialog({
       submitLabel="保存版本"
       submitIcon={<Save className="size-4" />}
       submitting={saving}
-      submitDisabled={!editingVersionId}
+      submitDisabled={!editingVersionId || translating}
       onSubmit={onSave}
       formValue={form}
     >
@@ -55,6 +57,7 @@ export function VersionEditDialog({
         locales={locales}
         projectKey={projectKey}
         translationEnabled={translationEnabled}
+        onTranslatingChange={setTranslating}
       />
     </AdminFormDialog>
   )

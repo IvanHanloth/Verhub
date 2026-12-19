@@ -3497,7 +3497,7 @@ export const openApiDocument: OpenApiDocument = {
         tags: ["Translation"],
         summary: "更新实例级 AI 翻译配置",
         description:
-          "部分更新：只修改请求中出现的字段。`api_key` 传空字符串表示清除，\n以 AES-256-GCM 加密落库，密钥派生自实例的 JWT_SECRET。\n\n`base_url` 只填路径前缀，后缀按协议固定拼接：\n- `openai`：`{base_url}/chat/completions`，例如填 `https://api.openai.com/v1`\n- `anthropic`：`{base_url}/v1/messages`，例如填 `https://api.anthropic.com`\n\n`api_key` 可以留空：自建的 Ollama / vLLM 常常无鉴权，此时请求不带鉴权头。\n`custom_prompt` 关闭时 `system_prompt` 一律被忽略，使用内置提示词。\n",
+          "部分更新：只修改请求中出现的字段。`api_key` 传空字符串表示清除，\n以 AES-256-GCM 加密落库，密钥派生自实例的 JWT_SECRET。\n\n`base_url` 只填路径前缀，后缀按协议固定拼接：\n- `openai`：`{base_url}/chat/completions`，例如填 `https://api.openai.com/v1`\n- `anthropic`：`{base_url}/v1/messages`，例如填 `https://api.anthropic.com`\n\n`api_key` 可以留空：自建的 Ollama / vLLM 常常无鉴权，此时请求不带鉴权头。\n`custom_prompt` 关闭时 `system_prompt` 一律被忽略，使用内置提示词。\n\n`auto_translate_versions` 打开后，GitHub Release Webhook 每**新建**一个带更新说明的版本，\n后台就把它译成项目注册的各语言并直接入库，没有人工检查这一步。已有的译文不会被覆盖，\n单个语言失败不影响其他语言，该语言照常回落默认内容。\n",
         "x-verhub-doc": true,
         security: [
           {
@@ -3596,7 +3596,7 @@ export const openApiDocument: OpenApiDocument = {
         tags: ["Translation"],
         summary: "AI 翻译内容",
         description:
-          "把一条内容的若干字段译成目标语言，一次往返翻完整条 —— 标题与正文一起给模型，\n术语才对得上。\n\n结果**只返回，不入库**：后台用它填译文草稿，由人过一眼、改完再照常保存。\n\n`target_locale` 必须是该项目已注册的语言（同义标签同样算命中，大小写不敏感），\n返回的 `locale` 是注册表里的主标签。`fields` 的键取自 `kind` 的字段清单\n（`announcement`：title / content；`project`：name / description），\n空值字段会被丢弃、不发给模型。\n\nAI 翻译未启用或配置不全时返回 400；上游不可达或回包不是预期的 JSON 时返回 502/503。\n",
+          "把一条内容的若干字段译成目标语言，一次往返翻完整条 —— 标题与正文一起给模型，\n术语才对得上。\n\n结果**只返回，不入库**：后台用它填译文草稿，由人过一眼、改完再照常保存。\n\n`target_locale` 必须是该项目已注册的语言（同义标签同样算命中，大小写不敏感），\n返回的 `locale` 是注册表里的主标签。`fields` 的键取自 `kind` 的字段清单\n（`announcement` 与 `version`：title / content；`project`：name / description），\n空值字段会被丢弃、不发给模型。\n\nAI 翻译未启用或配置不全时返回 400；上游不可达或回包不是预期的 JSON 时返回 502/503。\n",
         "x-verhub-doc": true,
         security: [
           {
@@ -9769,9 +9769,9 @@ export const openApiDocument: OpenApiDocument = {
       },
       TranslationKind: {
         type: "string",
-        enum: ["announcement", "project"],
+        enum: ["announcement", "project", "version"],
         description:
-          "待译内容的类型，决定允许的字段以及提示词里对内容形态的说明。\n- `announcement`：title（短标题）、content（Markdown 正文）\n- `project`：name（简短名称）、description（一句简介）\n",
+          "待译内容的类型，决定允许的字段以及提示词里对内容形态的说明。\n- `announcement`：title（短标题）、content（Markdown 正文）\n- `project`：name（简短名称）、description（一句简介）\n- `version`：title（版本标题）、content（Markdown 更新说明）\n",
       },
       TranslationConfigView: {
         type: "object",
@@ -9788,6 +9788,7 @@ export const openApiDocument: OpenApiDocument = {
           "system_prompt",
           "builtin_system_prompt",
           "prompt_variables",
+          "auto_translate_versions",
           "request_url",
           "updated_at",
         ],
@@ -9839,6 +9840,11 @@ export const openApiDocument: OpenApiDocument = {
             },
             description: "提示词可用变量（`{{target_locale}}` 等），UI 直接渲染这份清单",
           },
+          auto_translate_versions: {
+            type: "boolean",
+            description:
+              "GitHub Webhook 新建版本后，在后台把标题与更新说明译成项目注册的各语言并直接入库。\n默认关闭；`enabled` 为 false 时不起作用。\n",
+          },
           request_url: {
             type: ["string", "null"],
             description: "按当前协议与 `base_url` 拼出的完整请求地址，供管理员核对填法",
@@ -9877,6 +9883,10 @@ export const openApiDocument: OpenApiDocument = {
           system_prompt: {
             type: "string",
             maxLength: 8192,
+          },
+          auto_translate_versions: {
+            type: "boolean",
+            description: "GitHub Webhook 新建版本后是否自动翻译更新说明并入库",
           },
         },
         example: {
@@ -9971,7 +9981,8 @@ export const openApiDocument: OpenApiDocument = {
             additionalProperties: {
               type: "string",
             },
-            description: "译文，键与请求中非空的字段一一对应",
+            description:
+              "译文，键与请求中非空的字段一一对应。超出可保存长度的部分会截断并以「…」结尾：\ntitle / name 为 128 字符，description 为 1024 字符，content 不限。\n",
           },
         },
       },

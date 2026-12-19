@@ -49,7 +49,14 @@ import { GithubIntegrationDialog } from "@/components/projects/github-integratio
 import { ProjectAliasesSettings } from "@/components/projects/project-aliases-settings"
 import { ProjectLocalesSettings } from "@/components/projects/project-locales-settings"
 import { SegmentedButton, SegmentedGroup } from "@/components/common/settings-fields"
-import { TranslateButton, useTranslationEnabled } from "@/components/common/translate-button"
+import {
+  TranslateAllButton,
+  TranslateButton,
+  translatingIcon,
+  type ContentTranslation,
+  useContentTranslation,
+  useTranslationEnabled,
+} from "@/components/common/translate-button"
 import { validateComparableVersion } from "@/lib/comparable-version"
 import { formatTimestamp } from "@/lib/format"
 import {
@@ -291,18 +298,12 @@ function ProjectTranslationFields({
   locale,
   draft,
   onChange,
-  projectKey = null,
-  translationEnabled = false,
-  source,
+  translation,
 }: {
   locale: string
   draft: { name: string; description: string }
   onChange: (patch: { name?: string; description?: string }) => void
-  /** AI 翻译按钮要按项目校验目标语言，没有项目就不显示按钮。 */
-  projectKey?: string | null
-  translationEnabled?: boolean
-  /** 项目自身的名称与描述，即待译的默认内容。 */
-  source: { name: string; description: string }
+  translation: ContentTranslation
 }) {
   const inputClassName =
     "w-full rounded-xl border border-slate-900/20 bg-white/80 px-3 py-2 text-sm dark:border-white/20 dark:bg-white/10"
@@ -314,36 +315,31 @@ function ProjectTranslationFields({
           两项各自留空即沿用项目自身的值；都留空就等于没为 {locale}{" "}
           配过内容。其余字段只在默认内容页设置，对所有语言生效。
         </p>
-        <TranslateButton
-          enabled={translationEnabled}
-          projectKey={projectKey}
-          kind="project"
-          targetLocale={locale}
-          source={source}
-          hasDraft={Boolean(draft.name.trim() || draft.description.trim())}
-          onTranslated={(fields) => onChange(fields)}
-        />
+        <TranslateButton translation={translation} locale={locale} />
       </div>
 
-      <label className="space-y-1 text-sm">
-        <span className="text-slate-700 dark:text-slate-300">项目名称（{locale}）</span>
-        <input
-          type="text"
-          value={draft.name}
-          onChange={(event) => onChange({ name: event.target.value })}
-          className={inputClassName}
-          maxLength={128}
-        />
-      </label>
+      {/* 翻译期间锁住这一页：结果会整条覆盖，此时输入的内容保不住。 */}
+      <fieldset disabled={translation.isBusy(locale)} className="contents">
+        <label className="space-y-1 text-sm">
+          <span className="text-slate-700 dark:text-slate-300">项目名称（{locale}）</span>
+          <input
+            type="text"
+            value={draft.name}
+            onChange={(event) => onChange({ name: event.target.value })}
+            className={inputClassName}
+            maxLength={128}
+          />
+        </label>
 
-      <MarkdownEditor
-        label={`项目描述（${locale}）`}
-        value={draft.description}
-        onChange={(value) => onChange({ description: value })}
-        rows={4}
-        className={inputClassName}
-        maxLength={1024}
-      />
+        <MarkdownEditor
+          label={`项目描述（${locale}）`}
+          value={draft.description}
+          onChange={(value) => onChange({ description: value })}
+          rows={4}
+          className={inputClassName}
+          maxLength={1024}
+        />
+      </fieldset>
     </>
   )
 }
@@ -698,6 +694,29 @@ export function ProjectsDashboard() {
     open: editDialogOpen,
     onOpenChange: setEditDialogOpen,
     value: editForm,
+  })
+
+  function updateEditTranslation(locale: string, patch: { name?: string; description?: string }) {
+    setEditForm((prev) => {
+      const previous = prev.translations[locale] ?? { name: "", description: "" }
+      return {
+        ...prev,
+        translations: { ...prev.translations, [locale]: { ...previous, ...patch } },
+      }
+    })
+  }
+
+  const translation = useContentTranslation({
+    enabled: translationEnabled,
+    // 弹窗关闭即置空，在途的翻译随之放弃。
+    projectKey: editDialogOpen ? editingProjectKey : null,
+    kind: "project",
+    source: { name: editForm.name, description: editForm.description },
+    hasDraft: (locale) => {
+      const item = editForm.translations[locale]
+      return Boolean(item?.name.trim() || item?.description.trim())
+    },
+    onTranslated: updateEditTranslation,
   })
 
   const hasToken = token.trim().length > 0
@@ -1303,49 +1322,37 @@ export function ProjectsDashboard() {
           <DialogBody>
             <div className="grid gap-3">
               {locales.length > 0 ? (
-                <SegmentedGroup role="tablist" className="flex w-full flex-wrap text-sm">
-                  <SegmentedButton
-                    role="tab"
-                    grow
-                    active={editLocale === ""}
-                    onClick={() => setEditLocale("")}
-                    label="默认内容"
-                  />
-                  {locales.map((item) => (
+                <>
+                  <SegmentedGroup role="tablist" className="flex w-full flex-wrap text-sm">
                     <SegmentedButton
-                      key={item.locale}
                       role="tab"
                       grow
-                      active={editLocale === item.locale}
-                      onClick={() => setEditLocale(item.locale)}
-                      label={item.label ? `${item.label}（${item.locale}）` : item.locale}
+                      active={editLocale === ""}
+                      onClick={() => setEditLocale("")}
+                      label="默认内容"
                     />
-                  ))}
-                </SegmentedGroup>
+                    {locales.map((item) => (
+                      <SegmentedButton
+                        key={item.locale}
+                        role="tab"
+                        grow
+                        active={editLocale === item.locale}
+                        onClick={() => setEditLocale(item.locale)}
+                        icon={translatingIcon(translation, item.locale)}
+                        label={item.label ? `${item.label}（${item.locale}）` : item.locale}
+                      />
+                    ))}
+                  </SegmentedGroup>
+                  <TranslateAllButton translation={translation} locales={locales} />
+                </>
               ) : null}
 
               {editLocale ? (
                 <ProjectTranslationFields
                   locale={editLocale}
-                  projectKey={editingProjectKey}
-                  translationEnabled={translationEnabled}
-                  source={{ name: editForm.name, description: editForm.description }}
+                  translation={translation}
                   draft={editForm.translations[editLocale] ?? { name: "", description: "" }}
-                  onChange={(patch) =>
-                    setEditForm((prev) => {
-                      const previous = prev.translations[editLocale] ?? {
-                        name: "",
-                        description: "",
-                      }
-                      return {
-                        ...prev,
-                        translations: {
-                          ...prev.translations,
-                          [editLocale]: { ...previous, ...patch },
-                        },
-                      }
-                    })
-                  }
+                  onChange={(patch) => updateEditTranslation(editLocale, patch)}
                 />
               ) : (
                 <>
@@ -1381,7 +1388,7 @@ export function ProjectsDashboard() {
             </Button>
             <Button
               type="button"
-              disabled={savingEdit || !editingProjectKey}
+              disabled={savingEdit || !editingProjectKey || translation.busy}
               onClick={() => void handleSaveEdit()}
             >
               <Save className="size-4" />

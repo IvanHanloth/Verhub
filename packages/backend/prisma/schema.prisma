@@ -53,6 +53,22 @@ enum PublicEndpoint {
   FEEDBACK_SUBMIT
   LOG_UPLOAD
   EVENT_INGEST
+  SURVEY_LIST
+  SURVEY_SUBMIT
+}
+
+enum SurveyStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ENDED
+}
+
+enum SurveyTrigger {
+  /// 由接入方主动取用，从不自动弹出。
+  MANUAL
+  STARTUP
+  EVENT
 }
 
 model User {
@@ -120,6 +136,8 @@ model Project {
   /// 单个来源地址每天能带进来的新匿名标识数，0 表示不限。
   /// 挡的是换着 distinct_id 刷用户数；已经出现过的标识不受影响。
   eventNewIdsPerIpDaily              Int                       @default(200)
+  /// 同一使用者两次自动弹出调查的最短间隔（天），0 表示不限，上限 365。
+  surveyCooldownDays                 Int                       @default(7)
   /// 本项目新文件写入的存储后端；为空时使用实例默认存储。
   storageBackendId                   String?
   /// 开启后 GitHub Release webhook 同步的附件会镜像到文件存储，并把下载链接替换为分发直链。
@@ -136,6 +154,8 @@ model Project {
   eventActiveUsers                   EventActiveUser[]
   eventNewIdentities                 EventNewIdentity[]
   eventDashboardCards                EventDashboardCard[]
+  surveys                            Survey[]
+  surveyResponses                    SurveyResponse[]
   requestStats                       ApiRequestStat[]
   clientVersionStats                 ClientVersionStat[]
   platformVersionStats               PlatformVersionStat[]
@@ -700,6 +720,101 @@ model EventDashboardCard {
   project Project @relation(fields: [projectKey], references: [projectKey], onDelete: Cascade)
 
   @@index([projectKey, sortOrder])
+}
+
+/// 快速调查。一份调查 1..3 题，题目结构与校验见 surveys/survey-questions.ts。
+///
+/// 发布过（publishedAt 非空）之后题目结构锁定，只能改文案：已收到的答卷按题目 key
+/// 与选项 key 归类，结构一变统计就对不上。
+model Survey {
+  id                       String        @id @default(cuid())
+  projectKey               String
+  /// 供客户端主动取用的标识，项目内唯一。
+  key                      String
+  title                    String
+  description              String?
+  status                   SurveyStatus  @default(DRAFT)
+  questions                Json
+  trigger                  SurveyTrigger @default(MANUAL)
+  /// 归一化后的事件名，仅 trigger=EVENT 时非空。
+  triggerEvent             String?
+  /// 第几次命中起弹出，仅 trigger=EVENT 时有意义。
+  triggerCount             Int           @default(1)
+  /// 事件属性的等值条件（扁平标量），全部满足才算命中。
+  triggerProperties        Json?
+  /// 命中后等待多少秒再弹出。
+  delaySeconds             Int           @default(0)
+  /// 以下为定向条件，空即不限；客户端该项未知时一律视为不匹配。
+  platforms                Platform[]    @default([])
+  /// 版本范围与排序键的语义同 Announcement。
+  minComparableVersion     String?
+  maxComparableVersion     String?
+  minComparableVersionSort String?
+  maxComparableVersionSort String?
+  /// 项目注册的语言主标签。
+  locales                  String[]      @default([])
+  /// ISO 3166-1 alpha-2 大写国家码。
+  countries                String[]      @default([])
+  /// 采样比例 1..100，按 (调查, 匿名标识) 的哈希判定，同一使用者结果稳定。
+  samplePercent            Int           @default(100)
+  /// 收满后自动转为 ENDED；空即不限。
+  maxResponses             Int?
+  startsAt                 Int?
+  endsAt                   Int?
+  /// 首次发布时间，此后不变。
+  publishedAt              Int?
+  createdAt                Int           @default(dbgenerated("CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)"))
+  updatedAt                Int           @default(dbgenerated("CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)"))
+
+  project      Project             @relation(fields: [projectKey], references: [projectKey], onDelete: Cascade)
+  translations SurveyTranslation[]
+  responses    SurveyResponse[]
+
+  @@unique([projectKey, key])
+  @@index([projectKey, status])
+}
+
+/// 调查译文。语义同 AnnouncementTranslation：默认值在 Survey 自身，字段留空即回落默认值。
+model SurveyTranslation {
+  surveyId    String
+  /// 必须是本项目注册过的语言（见 ProjectLocale）。
+  locale      String
+  title       String?
+  description String?
+  /// 以题目 key 为键的文案覆盖，逐字段回落。
+  questions   Json?
+  createdAt   Int     @default(dbgenerated("CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)"))
+  updatedAt   Int     @default(dbgenerated("CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)"))
+
+  survey Survey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+
+  @@id([surveyId, locale])
+}
+
+/// 一份答卷。同一匿名标识对同一调查只保留第一份。不存 IP 与 User-Agent。
+model SurveyResponse {
+  id              String    @id @default(cuid())
+  surveyId        String
+  projectKey      String
+  /// 与事件共用的匿名标识；数据主体的导出与删除按它进行。
+  distinctId      String
+  /// 以题目 key 为键的答案，没答的题不出现。
+  answers         Json
+  locale          String?
+  appVersion      String?
+  platform        Platform?
+  platformVersion String?
+  countryCode     String?
+  countryName     String?
+  regionName      String?
+  createdAt       Int       @default(dbgenerated("CAST(EXTRACT(EPOCH FROM now()) AS INTEGER)"))
+
+  survey  Survey  @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  project Project @relation(fields: [projectKey], references: [projectKey], onDelete: Cascade)
+
+  @@unique([surveyId, distinctId])
+  @@index([surveyId, createdAt])
+  @@index([projectKey, distinctId])
 }
 
 model Version {

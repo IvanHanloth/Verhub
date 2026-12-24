@@ -329,6 +329,7 @@ export class HttpClient {
   private readonly fetcher: typeof globalThis.fetch
   private readonly extraHeaders: Record<string, string>
   private readonly logger?: (event: VerhubLogEvent) => void
+  private projectKeyListener?: () => void
 
   /**
    * @param options 客户端配置
@@ -381,7 +382,20 @@ export class HttpClient {
    * @param projectKey 新的绑定项目标识
    */
   setProjectKey(projectKey: string): void {
+    const changed = projectKey !== this.projectKey
     this.projectKey = projectKey
+    if (changed) {
+      this.projectKeyListener?.()
+    }
+  }
+
+  /**
+   * 登记换绑项目后的回调，后登记的覆盖先登记的。
+   *
+   * @param listener 绑定的项目真正变化后调用
+   */
+  onProjectKeyChange(listener: () => void): void {
+    this.projectKeyListener = listener
   }
 
   /**

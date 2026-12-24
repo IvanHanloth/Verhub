@@ -34,6 +34,7 @@ mod analytics;
 mod error;
 mod http;
 mod public_api;
+mod surveys;
 
 pub mod models;
 
@@ -47,9 +48,13 @@ pub use http::{
     detect_platform, detect_platform_version, VerhubClientBuilder, CLIENT_TIME_HEADER,
     PLATFORM_HEADER, PLATFORM_VERSION_HEADER,
 };
-// 这两个枚举出现在几乎每个调用点上，提到 crate 根省得调用方到处写 models::。
-pub use models::{LogLevel, Platform, TermsDocumentSlug};
+// 这些类型出现在几乎每个调用点上，提到 crate 根省得调用方到处写 models::。
+pub use models::{
+    LogLevel, Platform, SurveyAnswers, SurveyChoice, SurveyQuestion, SurveyQuestionKind,
+    TermsDocumentSlug,
+};
 pub use public_api::PublicApi;
+pub use surveys::{Survey, SurveyOptions};
 
 use std::sync::Arc;
 
@@ -107,8 +112,15 @@ impl VerhubClient {
     }
 
     /// 更换绑定的项目。所有克隆出去的实例都会看到新值。
+    ///
+    /// 已用 [`PublicApi::on_survey`] 注册的回调保留，并改为接收新项目的调查。
     pub fn set_project_key(&self, project_key: impl Into<String>) {
+        let project_key = project_key.into();
+        let changed = self.inner.project_key().as_deref() != Some(project_key.as_str());
         self.inner.set_project_key(project_key);
+        if changed {
+            surveys::project_changed(&self.inner);
+        }
     }
 
     /// 设置凭据。所有克隆出去的实例都会看到新值。

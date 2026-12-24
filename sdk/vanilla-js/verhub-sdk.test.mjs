@@ -684,7 +684,7 @@ test("应用标识里的版本随事件上报，beacon 兜底也带上", async (
     value: { sendBeacon: (_url, blob) => sent.push(blob) > 0 },
   })
   try {
-    client.public.beaconEvents({ distinct_id: "d", events: [] })
+    client.public.beaconEvents({ distinct_id: "d", events: [] }, "demo")
   } finally {
     if (saved) Object.defineProperty(globalThis, "navigator", saved)
     else delete globalThis.navigator
@@ -707,4 +707,187 @@ test("应用标识不带版本时不上报 app_version", async () => {
     await client.public.ingestEvents({ distinct_id: "d", events: [] })
     assert.ok(!("app_version" in body), String(appIdentifier))
   }
+})
+
+// ---- 换绑项目：事件只发往入队时绑定的项目 ----
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** 记录每条事件发到了哪个项目，形如 "first:a"。`hold` 为 true 时请求挂起到 `release()`。 */
+function projectClient(analytics = {}, projectKey = "first") {
+  const log = []
+  const held = []
+  const state = { hold: false, log, release: () => held.splice(0).forEach((go) => go()) }
+  state.client = new VerhubClient({
+    baseUrl: BASE_URL,
+    projectKey,
+    analytics: { storage: memoryStorage(), flushIntervalMs: 5, batchSize: 1000, ...analytics },
+    fetch: async (url, init) => {
+      const project = /public\/([^/]+)\/events/.exec(url)[1]
+      for (const event of JSON.parse(init.body).events) {
+        assert.equal("project_key" in event, false, "归属标记不上报")
+        log.push(`${project}:${event.name}`)
+      }
+      if (state.hold) {
+        await new Promise((resolve) => held.push(resolve))
+      }
+      return new Response("{}", { status: 202 })
+    },
+  })
+  return state
+}
+
+test("换绑后旧项目的定时发送不发往新项目，绑定回去时补发一次", async () => {
+  for (const analytics of [{}, { persistence: "session" }, { namespace: "shared" }]) {
+    const { client, log } = projectClient(analytics)
+    client.public.track("a")
+    client.setProjectKey("second")
+    await sleep(20)
+    assert.deepEqual(log, [], JSON.stringify(analytics))
+    client.public.track("b")
+    await client.public.flush()
+    assert.deepEqual(log, ["second:b"])
+
+    client.setProjectKey("FIRST")
+    await sleep(20)
+    assert.deepEqual(log, ["second:b", "FIRST:a"])
+    await client.public.flush()
+    assert.equal(log.length, 2)
+  }
+})
+
+test("发送途中换绑：剩下的批次留给原项目", async () => {
+  for (const analytics of [{}, { namespace: "shared" }]) {
+    const state = projectClient({ batchSize: 2, flushIntervalMs: 1000, ...analytics })
+    const { client, log } = state
+    state.hold = true
+    for (const name of ["a1", "a2", "a3"]) {
+      client.public.track(name)
+    }
+    client.setProjectKey("second")
+    state.hold = false
+    state.release()
+    await sleep(5)
+    client.public.track("b")
+    await client.public.flush()
+    assert.deepEqual(log, ["first:a1", "first:a2", "second:b"])
+
+    client.setProjectKey("first")
+    await client.public.flush()
+    assert.deepEqual(log.slice(3), ["first:a3"])
+  }
+})
+
+test("显式共用命名空间时，重启后也只补发当前项目的事件", async () => {
+  const storage = memoryStorage()
+  const options = { storage, namespace: "shared", flushIntervalMs: 1000 }
+  projectClient(options).client.public.track("a")
+
+  const second = projectClient(options, "second")
+  second.client.public.track("b")
+  await second.client.public.flush()
+  assert.deepEqual(second.log, ["second:b"])
+
+  const first = projectClient(options)
+  await first.client.public.flush()
+  assert.deepEqual(first.log, ["first:a"])
+})
+
+test("绑定项目之前的事件发往最先绑定的项目", async () => {
+  const { client, log } = projectClient({}, undefined)
+  client.setProjectKey("")
+  client.public.track("early")
+  client.setProjectKey("first")
+  await sleep(20)
+  assert.deepEqual(log, ["first:early"])
+})
+
+test("换绑回来：requireConsent 需重新同意，退出状态仍然有效", async () => {
+  const { client, log } = projectClient({ requireConsent: true })
+  client.public.grantConsent()
+  client.public.track("a")
+  client.setProjectKey("second")
+  client.setProjectKey("first")
+  client.public.track("dropped")
+  await client.public.flush()
+  assert.deepEqual(log, [])
+  client.public.grantConsent()
+  await client.public.flush()
+  assert.deepEqual(log, ["first:a"])
+
+  for (const persistence of ["device", "session", "none"]) {
+    const other = projectClient({ persistence }).client
+    other.public.optOut()
+    other.setProjectKey("second")
+    other.setProjectKey("first")
+    assert.equal(other.public.hasOptedOut(), true, persistence)
+  }
+})
+
+test("换绑回来时并入其他标签页存下的事件与新标识", async () => {
+  const storage = memoryStorage()
+  const { client, log } = projectClient({ storage, flushIntervalMs: 1000 })
+  client.public.track("a")
+  const old = client.public.distinctId
+  client.setProjectKey("second")
+
+  const other = projectClient({ storage, flushIntervalMs: 1000 }).client
+  other.public.resetIdentity()
+  other.public.track("elsewhere")
+
+  client.setProjectKey("first")
+  assert.equal(client.public.distinctId, other.public.distinctId)
+  assert.notEqual(client.public.distinctId, old)
+  await client.public.flush()
+  assert.deepEqual(log, ["first:a", "first:elsewhere"])
+})
+
+test("换绑回来重新同意后，留下的事件自动补发", async () => {
+  const { client, log } = projectClient({ requireConsent: true })
+  client.public.grantConsent()
+  client.public.track("a")
+  client.setProjectKey("second")
+  client.setProjectKey("first")
+  client.public.grantConsent()
+  await sleep(20)
+  assert.deepEqual(log, ["first:a"])
+})
+
+test("反复绑定同一项目不推迟定时发送", async () => {
+  const { client, log } = projectClient({ flushIntervalMs: 30 })
+  client.public.track("a")
+  for (let i = 0; i < 12; i += 1) {
+    client.setProjectKey(i % 2 ? "first" : "FIRST")
+    await sleep(10)
+  }
+  assert.equal(log.length, 1)
+})
+
+test("旧版 SDK 留在默认命名空间里的事件不发往新项目", async () => {
+  const storage = memoryStorage()
+  const legacy = [{ event_id: "e", name: "legacy", occurred_at: 1 }]
+  const key = `verhub.analytics.${analyticsNamespace(BASE_URL, "first")}.queue`
+  storage.write(key, JSON.stringify(legacy))
+  const { client, log } = projectClient({ storage })
+  client.public.track("a")
+  client.setProjectKey("second")
+  await client.public.flush()
+  await sleep(20)
+  assert.deepEqual(log, [])
+})
+
+test("requireConsent：重启后再次同意，上次没发完的事件仍会补发", async () => {
+  const storage = memoryStorage()
+  const options = { storage, requireConsent: true, flushIntervalMs: 1000 }
+  const first = projectClient(options).client
+  first.public.grantConsent()
+  first.public.track("last_run")
+
+  const { client, log } = projectClient(options)
+  client.public.track("dropped")
+  client.public.grantConsent()
+  client.public.grantConsent()
+  client.public.track("now")
+  await client.public.flush()
+  assert.deepEqual(log, ["first:last_run", "first:now"])
 })

@@ -35,4 +35,5 @@ export {
 } from "./http"
 export * from "./models"
 export { PublicApi } from "./public-api"
+export type { Survey, SurveyHandler, SurveyOptions } from "./surveys"
 export { VERHUB_SDK_VERSION } from "./version"

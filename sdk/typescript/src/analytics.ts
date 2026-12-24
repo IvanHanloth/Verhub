@@ -3,7 +3,7 @@ import type { Platform } from "./models"
 /**
  * 事件采集的本地状态：匿名标识、退出标记与待发送队列。
  *
- * 这是整个 SDK 里唯一会在设备上写入数据的部分；改动这里要同步更新
+ * 事件采集与快速调查都经由这里在设备上写入数据，SDK 的其余部分不写；改动这里要同步更新
  * 《SDK 合规性文档》。
  */
 
@@ -63,6 +63,9 @@ export type QueuedEvent = {
   occurred_at: number
   properties?: Record<string, unknown>
 }
+
+/** 本地队列里的事件。`project_key` 是入队时绑定的项目，只用来判断归属，不随事件上报。 */
+type StoredEvent = QueuedEvent & { project_key?: string }
 
 export const DEFAULT_FLUSH_INTERVAL_MS = 5000
 export const DEFAULT_BATCH_SIZE = 20
@@ -307,26 +310,27 @@ export function detectDoNotTrack(): boolean {
   return nav.globalPrivacyControl === true || nav.doNotTrack === "1"
 }
 
-type SendBatch = (payload: {
-  distinct_id: string
-  session_id?: string
-  events: QueuedEvent[]
-}) => Promise<unknown>
+type EventBatch = { distinct_id: string; session_id?: string; events: QueuedEvent[] }
+
+/** 发送一批事件。`projectKey` 是这批事件要发往的项目，未绑定项目时为 undefined。 */
+type SendBatch = (payload: EventBatch, projectKey: string | undefined) => Promise<unknown>
 
 /** 页面卸载时的兜底发送，返回浏览器是否接下了这次投递。 */
-type SendBeacon = (payload: {
-  distinct_id: string
-  session_id?: string
-  events: QueuedEvent[]
-}) => boolean
+type SendBeacon = (payload: EventBatch, projectKey: string | undefined) => boolean
+
+/** 用于比较的项目标识，与服务端一样忽略首尾空白与大小写；为空时为 undefined。 */
+function comparableKey(projectKey: string | undefined): string | undefined {
+  return projectKey?.trim().toLowerCase() || undefined
+}
 
 /**
  * 事件队列：攒批入队，满一批或到间隔时发送，失败按指数退避重试。
  *
- * 每条事件带 `event_id` 幂等键，重发不会在服务端产生重复。
+ * 每条事件带 `event_id` 幂等键，重发不会在服务端产生重复。事件只发往入队时绑定的
+ * 项目；当前绑定的是别的项目时留在队列里。
  */
 export class EventQueue {
-  /** 本地状态的命名空间。调用方据此判断绑定项目变化后要不要重建队列。 */
+  /** 本地状态的命名空间。调用方据此判断绑定项目变化后要不要换队列。 */
   readonly namespace: string
 
   private readonly options: Required<Omit<AnalyticsOptions, "storage" | "namespace">> & {
@@ -335,8 +339,11 @@ export class EventQueue {
   private readonly keyPrefix: string
   private readonly send: SendBatch
   private readonly beacon: SendBeacon | null
+  private readonly projectKey: () => string | undefined
+  /** 命名空间由调用方显式指定，可能由多个项目共用。 */
+  private readonly shared: boolean
 
-  private queue: QueuedEvent[] = []
+  private queue: StoredEvent[] = []
   private distinctId: string | null = null
   private sessionId: string | null = null
   private lastEventAt = 0
@@ -352,12 +359,14 @@ export class EventQueue {
    * @param send 实际发送函数
    * @param options 采集配置
    * @param beacon 页面卸载时的兜底发送函数，非浏览器环境传 null
+   * @param projectKey 取当前绑定的项目
    */
   constructor(
     namespace: string,
     send: SendBatch,
     options: AnalyticsOptions = {},
     beacon: SendBeacon | null = null,
+    projectKey: () => string | undefined = () => undefined,
   ) {
     const persistence = options.persistence ?? "device"
     const resolved = options.namespace ?? namespace
@@ -382,6 +391,8 @@ export class EventQueue {
     this.keyPrefix = `verhub.analytics.${resolved}.`
     this.send = send
     this.beacon = beacon
+    this.projectKey = projectKey
+    this.shared = Boolean(options.namespace)
     this.consented = !this.options.requireConsent
 
     this.optedOut = this.options.storage.read(`${this.keyPrefix}opt_out`) === "1"
@@ -424,32 +435,75 @@ export class EventQueue {
   }
 
   /**
-   * 用 `sendBeacon` 把整个队列同步送出去，仅浏览器可用。
+   * 用 `sendBeacon` 把当前项目的事件同步送出去，仅浏览器可用。
    *
    * 按 `batchSize` 分批；浏览器拒收时剩余事件留在队列里，等下次打开页面补发。
    */
   flushBeacon(): void {
-    if (!this.beacon || !this.active() || this.queue.length === 0) {
+    if (!this.beacon || !this.active()) {
       return
     }
-    const distinctId = this.identity()
-    if (!distinctId) {
-      return
-    }
-
-    while (this.queue.length > 0) {
-      const batch = this.queue.slice(0, this.options.batchSize)
-      const accepted = this.beacon({
-        distinct_id: distinctId,
-        ...(this.sessionId ? { session_id: this.sessionId } : {}),
-        events: batch,
-      })
-      if (!accepted) {
+    for (let batch = this.nextBatch(); batch; batch = this.nextBatch()) {
+      if (!this.beacon(batch.payload, batch.projectKey)) {
         break
       }
-      this.queue.splice(0, batch.length)
+      this.remove(batch.events)
     }
+  }
+
+  /** 可以发往当前项目的事件。没有归属的事件可以发往任意项目。 */
+  private sendable(): StoredEvent[] {
+    const current = comparableKey(this.projectKey())
+    return this.queue.filter((event) => !event.project_key || event.project_key === current)
+  }
+
+  /** 取下一批要发的事件，没有则为 null。 */
+  private nextBatch(): {
+    events: StoredEvent[]
+    payload: EventBatch
+    projectKey: string | undefined
+  } | null {
+    const events = this.sendable().slice(0, this.options.batchSize)
+    if (events.length === 0) {
+      return null
+    }
+    return {
+      events,
+      payload: {
+        distinct_id: this.identity(),
+        ...(this.sessionId ? { session_id: this.sessionId } : {}),
+        events: events.map((stored) => {
+          const event = { ...stored }
+          delete event.project_key
+          return event
+        }),
+      },
+      projectKey: this.projectKey(),
+    }
+  }
+
+  /** 从队列里摘掉已送达的事件。 */
+  private remove(sent: StoredEvent[]): void {
+    this.queue = this.queue.filter((event) => !sent.includes(event))
     this.persistQueue()
+  }
+
+  /**
+   * 换绑到别的项目后又换绑回来：`requireConsent` 模式需重新同意，并重读本地状态，
+   * 其他标签页或进程可能改过。
+   */
+  resume(): void {
+    this.consented = !this.options.requireConsent
+    if (!this.optedOut && this.options.storage.read(`${this.keyPrefix}opt_out`) === "1") {
+      this.optedOut = true
+      this.queue = []
+      this.distinctId = null
+      this.sessionId = null
+    }
+    if (!this.optedOut && this.options.persistence === "device") {
+      this.distinctId = null
+      this.restoreQueue()
+    }
   }
 
   /** 当前是否会采集。为 false 时不生成标识、不落盘、不发请求。 */
@@ -465,7 +519,7 @@ export class EventQueue {
     return this.optedOut
   }
 
-  /** 停止采集、丢弃待发队列、删除本地匿名标识，并把退出标记写入本地。 */
+  /** 停止采集、丢弃待发队列、删除本地匿名标识与调查记录，并把退出标记写入本地。 */
   optOut(): void {
     this.optedOut = true
     this.consented = !this.options.requireConsent
@@ -475,6 +529,9 @@ export class EventQueue {
     this.cancelTimer()
     this.options.storage.remove(`${this.keyPrefix}distinct_id`)
     this.options.storage.remove(`${this.keyPrefix}queue`)
+    this.options.storage.remove(`${this.keyPrefix}survey_cache`)
+    this.options.storage.remove(`${this.keyPrefix}survey_state`)
+    this.options.storage.remove(`${this.keyPrefix}survey_outbox`)
     this.options.storage.write(`${this.keyPrefix}opt_out`, "1")
   }
 
@@ -486,10 +543,17 @@ export class EventQueue {
     this.hookUnload()
   }
 
-  /** requireConsent 模式下开闸。在此之前不会有任何字节写入设备。 */
+  /**
+   * requireConsent 模式下开闸。在此之前不会有任何字节写入设备。
+   * 上次同意后没发完的事件此时读回队列。
+   */
   grantConsent(): void {
     this.consented = true
     this.hookUnload()
+    if (!this.optedOut) {
+      this.restoreQueue()
+    }
+    this.scheduleFlush()
   }
 
   /** 撤回同意，等价于 optOut() 并回到未同意状态。 */
@@ -503,6 +567,39 @@ export class EventQueue {
     this.distinctId = null
     this.sessionId = null
     this.options.storage.remove(`${this.keyPrefix}distinct_id`)
+    this.options.storage.remove(`${this.keyPrefix}survey_cache`)
+    this.options.storage.remove(`${this.keyPrefix}survey_outbox`)
+  }
+
+  /**
+   * 该标识就是本机标识时，删除本地的待发答卷。不会生成标识。
+   *
+   * @param distinctId 已在服务端删除数据的标识
+   * @returns 是否为本机标识
+   */
+  clearSurveyOutbox(distinctId: string): boolean {
+    const { storage } = this.options
+    if ((this.distinctId ?? storage.read(`${this.keyPrefix}distinct_id`)) !== distinctId) {
+      return false
+    }
+    storage.remove(`${this.keyPrefix}survey_outbox`)
+    return true
+  }
+
+  /**
+   * 快速调查用的本地存储，键会自动加上命名空间前缀。
+   * `persistence` 不是 "device" 时每次返回一份新的内存存储。
+   */
+  surveyStorage(): AnalyticsStorage {
+    const { persistence, storage } = this.options
+    if (persistence !== "device") {
+      return memoryStorage()
+    }
+    return {
+      read: (key) => storage.read(`${this.keyPrefix}${key}`),
+      write: (key, value) => storage.write(`${this.keyPrefix}${key}`, value),
+      remove: (key) => storage.remove(`${this.keyPrefix}${key}`),
+    }
   }
 
   /** 当前的匿名标识；未采集状态下返回 null，且不会顺带生成一个。 */
@@ -523,11 +620,13 @@ export class EventQueue {
       return
     }
 
+    const projectKey = comparableKey(this.projectKey())
     this.queue.push({
       event_id: randomId(),
       name,
       occurred_at: Math.floor(Date.now() / 1000),
       ...(properties ? { properties } : {}),
+      ...(projectKey ? { project_key: projectKey } : {}),
     })
 
     if (this.queue.length > this.options.maxQueueSize) {
@@ -537,7 +636,7 @@ export class EventQueue {
     this.touchSession()
     this.persistQueue()
 
-    if (this.queue.length >= this.options.batchSize) {
+    if (this.sendable().length >= this.options.batchSize) {
       void this.flush()
     } else {
       this.scheduleFlush()
@@ -545,17 +644,12 @@ export class EventQueue {
   }
 
   /**
-   * 立即发送队列里的所有事件。
+   * 立即发送队列里属于当前项目的所有事件。
    *
    * 失败的那一批留在队列里，按指数退避重排；已在发送中时直接返回。
    */
   async flush(): Promise<void> {
-    if (this.flushing || !this.active() || this.queue.length === 0) {
-      return
-    }
-
-    const distinctId = this.identity()
-    if (!distinctId) {
+    if (this.flushing || !this.active()) {
       return
     }
 
@@ -563,23 +657,22 @@ export class EventQueue {
     this.flushing = true
 
     try {
-      while (this.queue.length > 0) {
-        const batch = this.queue.slice(0, this.options.batchSize)
+      // 等待发送期间可能换绑项目或退出采集，每一批都重新判断。
+      for (;;) {
+        const batch = this.active() ? this.nextBatch() : null
+        if (!batch) {
+          return
+        }
         try {
-          await this.send({
-            distinct_id: distinctId,
-            ...(this.sessionId ? { session_id: this.sessionId } : {}),
-            events: batch,
-          })
+          await this.send(batch.payload, batch.projectKey)
         } catch {
           this.failures += 1
           this.scheduleFlush(this.backoffMs())
           return
         }
 
-        this.queue.splice(0, batch.length)
         this.failures = 0
-        this.persistQueue()
+        this.remove(batch.events)
       }
     } finally {
       this.flushing = false
@@ -613,8 +706,9 @@ export class EventQueue {
     this.lastEventAt = now
   }
 
-  private scheduleFlush(delayMs = this.options.flushIntervalMs): void {
-    if (this.timer) {
+  /** 排一次定时发送；已有定时器或没有可发的事件时不排。 */
+  scheduleFlush(delayMs = this.options.flushIntervalMs): void {
+    if (this.timer || !this.active() || this.sendable().length === 0) {
       return
     }
     this.timer = setTimeout(() => {
@@ -648,7 +742,7 @@ export class EventQueue {
     }
   }
 
-  /** 启动时把上次没发出去的事件读回来，并排一次发送。 */
+  /** 把本地保存的待发事件并入队列，并排一次发送。 */
   private restoreQueue(): void {
     if (this.options.persistence !== "device") {
       return
@@ -658,11 +752,26 @@ export class EventQueue {
       return
     }
     try {
-      const parsed = JSON.parse(raw) as QueuedEvent[]
-      if (Array.isArray(parsed) && parsed.length) {
-        this.queue = parsed.slice(-this.options.maxQueueSize)
-        this.scheduleFlush()
+      const parsed = JSON.parse(raw) as (StoredEvent | null)[]
+      if (!Array.isArray(parsed)) {
+        return
       }
+      const stored = parsed.filter(
+        (event): event is StoredEvent => typeof event === "object" && event !== null,
+      )
+      // 默认命名空间只属于一个项目，旧版 SDK 留下的事件没有标记，在这里补上。
+      const owner = this.shared ? undefined : comparableKey(this.projectKey())
+      for (const event of stored) {
+        if (owner && !event.project_key) {
+          event.project_key = owner
+        }
+      }
+      // 同一条事件保留内存里的对象：发送中的批次按对象摘除。
+      const known = new Map(this.queue.map((event) => [event.event_id, event]))
+      const merged = stored.map((event) => known.get(event.event_id) ?? event)
+      const rest = this.queue.filter((event) => !merged.includes(event))
+      this.queue = [...merged, ...rest].slice(-this.options.maxQueueSize)
+      this.scheduleFlush()
     } catch {
       this.options.storage.remove(`${this.keyPrefix}queue`)
     }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use serde_json::Value;
 use crate::analytics::{analytics_namespace, AnalyticsOptions, EventQueue};
 use crate::error::{Error, Result};
 use crate::models::Platform;
+use crate::surveys::Surveys;
 use crate::VERHUB_SDK_VERSION;
 
 /// 客户端平台声明头。仅用于服务端请求统计，不影响接口返回内容。
@@ -212,9 +214,11 @@ pub(crate) struct Inner {
     platform: RwLock<Option<Platform>>,
     platform_version: RwLock<Option<String>>,
     app_version: Option<String>,
-    /// 事件队列。首次访问时才建，命名空间变化时丢弃重建。
-    analytics: RwLock<Option<Arc<EventQueue>>>,
+    /// 事件队列。首次访问时才建，换绑后保留，绑定回去时复用。
+    queues: RwLock<Queues>,
     analytics_options: AnalyticsOptions,
+    /// 快速调查的进程内状态。
+    surveys: Surveys,
 }
 
 /// 锁被毒化时取回内部值继续用。
@@ -227,32 +231,62 @@ fn write_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 用过的事件队列，每个命名空间一个。
+#[derive(Debug, Default)]
+struct Queues {
+    current: Option<Arc<EventQueue>>,
+    all: HashMap<String, Arc<EventQueue>>,
+}
+
+impl Queues {
+    /// 当前队列，命名空间不符时为 `None`。
+    fn current(&self, namespace: &str) -> Option<Arc<EventQueue>> {
+        self.current
+            .as_ref()
+            .filter(|queue| queue.namespace() == namespace)
+            .map(Arc::clone)
+    }
+}
+
 impl Inner {
-    /// 事件队列，首次访问时才建，命名空间变化时丢弃重建。
+    /// 当前项目的事件队列，首次访问时才建。
     ///
-    /// 旧命名空间攒下的事件留在它自己的状态文件里，下次绑定回去时补发。
+    /// 换绑后旧项目的事件留在原处，绑定回去时补发。
     pub(crate) fn analytics(&self) -> Arc<EventQueue> {
+        self.bound_queue().0
+    }
+
+    /// 当前项目的事件队列与项目标识，两者出自同一次读取。
+    pub(crate) fn bound_queue(&self) -> (Arc<EventQueue>, Option<String>) {
+        let project_key = self.project_key();
         let namespace = match &self.analytics_options.namespace {
             Some(explicit) => explicit.clone(),
-            None => analytics_namespace(&self.base_url, read_lock(&self.project_key).as_deref()),
+            None => analytics_namespace(&self.base_url, project_key.as_deref()),
         };
 
-        if let Some(existing) = read_lock(&self.analytics).as_ref() {
-            if existing.namespace() == namespace {
-                return Arc::clone(existing);
-            }
+        if let Some(queue) = read_lock(&self.queues).current(&namespace) {
+            return (queue, project_key);
         }
 
-        let mut slot = write_lock(&self.analytics);
+        let mut queues = write_lock(&self.queues);
         // 拿到写锁后再确认一次，别的线程可能已经建好了。
-        if let Some(existing) = slot.as_ref() {
-            if existing.namespace() == namespace {
-                return Arc::clone(existing);
-            }
+        if let Some(queue) = queues.current(&namespace) {
+            return (queue, project_key);
         }
-        let created = Arc::new(EventQueue::new(&namespace, self.analytics_options.clone()));
-        *slot = Some(Arc::clone(&created));
-        created
+        let queue = match queues.all.get(&namespace) {
+            Some(known) => {
+                known.resume();
+                Arc::clone(known)
+            }
+            None => Arc::new(EventQueue::new(
+                &namespace,
+                self.analytics_options.clone(),
+                project_key.as_deref(),
+            )),
+        };
+        queues.all.insert(namespace, Arc::clone(&queue));
+        queues.current = Some(Arc::clone(&queue));
+        (queue, project_key)
     }
 
     pub(crate) fn set_token(&self, token: impl Into<String>) {
@@ -278,6 +312,16 @@ impl Inner {
 
     pub(crate) fn require_project_key(&self) -> Result<String> {
         self.project_key().ok_or(Error::MissingProjectKey)
+    }
+
+    /// 快速调查的进程内状态。
+    pub(crate) fn surveys(&self) -> &Surveys {
+        &self.surveys
+    }
+
+    /// 当前声明的平台。
+    pub(crate) fn platform(&self) -> Option<Platform> {
+        *read_lock(&self.platform)
     }
 
     pub(crate) fn set_platform(&self, platform: Option<Platform>) {
@@ -611,8 +655,9 @@ impl VerhubClientBuilder {
             send_client_time: self.send_client_time,
             project_key: RwLock::new(self.project_key),
             token: RwLock::new(self.token.unwrap_or_default()),
-            analytics: RwLock::new(None),
+            queues: RwLock::default(),
             analytics_options: self.analytics,
+            surveys: Surveys::default(),
             platform: RwLock::new(platform),
             platform_version: RwLock::new(platform_version),
             app_version: self.app_identifier.as_deref().and_then(app_version_of),

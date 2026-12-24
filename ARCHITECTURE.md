@@ -30,9 +30,10 @@ Verhub 采用 Monorepo + 模块化单体架构：
 - `feedbacks`：用户反馈上报/管理
 - `logs`：日志上报与日志查询
 - `events`：用户行为事件的采集与分析。**schema-on-write**——客户端直接报事件名，服务端第一次收到就自动登记 `EventDefinition`，上报不需要任何前置的后台操作（旧的 `actions` 模块要求先建定义、把 cuid 硬编码进客户端，从未被任何接入方集成，已整体移除）。写入分三层：明细 `EventRecord`（漏斗/留存/路径的唯一数据源，带 `distinctId`）、小时汇总 `EventStat`（照抄 `ApiRequestStat` 的原子自增与哨兵值约定）、日活去重 `EventActiveUser`。查询分两路：`stats/*` 走汇总，`analysis/*` 走明细；`records` 逐条导出明细，供外部工具做自定义分析。指标 DSL 在 `dsl/` 下，`compile.ts` 只产出参数化 SQL、`formula.ts` 用递归下降解析器求值（**不用 eval，也不把公式下推到 SQL**）
+- `surveys`：应用内快速调查。定义管理（`SurveysService`）、结果统计（`SurveysResultsService`，分布与平均分在数据库里聚合，展示 / 关闭数取自 `EventRecord`）、公开清单与答卷提交（`SurveysPublicService`）。题目、答案、定向、触发与状态流转各是一个纯函数文件（`survey-*.ts`），规则见下文「快速调查」
 - `webhooks`：GitHub Release 推送接收（`GithubWebhookService`）与项目级 webhook secret 管理（`GithubWebhookSecretService`）
 - `github-app`：GitHub App 集成。实例级凭据与功能开关（`GithubAppConfigService`，私钥经 `secret-box` AES-256-GCM 加密落库）、出站 API 客户端（`GithubAppClientService`，App JWT → installation token）、项目级功能配置（`ProjectGithubIntegrationService`）、反馈转发 Issue（`FeedbackIssueService`，模板来源与内置模板见 `feedback-issue-template.ts`，单 IP 转发限流见 `FeedbackForwardThrottler`）与评论命令触发工作流（`CommentCommandsService`，走 `POST /webhooks/github-app`）。功能采用三级判定：实例级 enabledFeatures 是总闸，项目级开关只能在总闸开启后打开且只表示「允许」，最终是否转发由提交者在 `forward_to_github` 里逐条选择。转发是提交事务的一部分而非旁路：Issue 建成功才保留反馈行（并记下 `forwardedToGithub` 与 Issue 编号/链接），失败则连带删除刚落库的行并把 503 返回给客户端——不能让用户以为问题已经报到仓库里
-- `terms`：实例级条款文档（`TermsService`）。登记表见 `terms-documents.ts`，目前两份：《隐私政策》与《SDK 合规性文档》，内置正文在 `builtin/` 下、不入库。与反馈 Issue 模板同一套「开关 + 自定义正文」结构：关掉开关或草稿为空一律回落到内置正文，所以 `GET /public/terms/{slug}` 对已登记的文档任何时候都有正文可读。《隐私政策》面向最终用户，《SDK 合规性文档》面向接入方开发者（供其在自己的隐私政策里披露）、同时对最终用户公开；两份都逐项对应实际实现（各端点 DTO、事件采集在设备上写入的匿名标识与队列、四张统计表、去重指纹与事件幂等键、事件 IP 匿名化、归属地缓存与两套保留期），改动采集行为时必须同步修订，否则公示即失实。内置正文是模板：运营主体、联系方式等只有运营者知道的内容留成 `{{占位符}}`，键登记在 `placeholders.ts`（正文出现未登记的键会在模块加载时抛错），管理端据 `TermsDocumentConfigView.placeholders` 渲染填空表单、替换后把成品提交保存 —— 替换只发生在管理端，库里与前台都只有成品
+- `terms`：实例级条款文档（`TermsService`）。登记表见 `terms-documents.ts`，目前两份：《隐私政策》与《SDK 合规性文档》，内置正文在 `builtin/` 下、不入库。与反馈 Issue 模板同一套「开关 + 自定义正文」结构：关掉开关或草稿为空一律回落到内置正文，所以 `GET /public/terms/{slug}` 对已登记的文档任何时候都有正文可读。《隐私政策》面向最终用户，《SDK 合规性文档》面向接入方开发者（供其在自己的隐私政策里披露）、同时对最终用户公开；两份都逐项对应实际实现（各端点 DTO、事件采集与快速调查在设备上写入的内容、四张统计表、去重指纹与事件幂等键、事件 IP 匿名化、归属地缓存与两套保留期），改动采集行为时必须同步修订，否则公示即失实。内置正文是模板：运营主体、联系方式等只有运营者知道的内容留成 `{{占位符}}`，键登记在 `placeholders.ts`（正文出现未登记的键会在模块加载时抛错），管理端据 `TermsDocumentConfigView.placeholders` 渲染填空表单、替换后把成品提交保存 —— 替换只发生在管理端，库里与前台都只有成品
 - `files`：文件存储与分发。存储后端（`StorageBackendsService`，内置本机存储 id 为 `local`，WebDAV 密码经 `secret-box` 加密落库）、分片上传会话（`UploadsService`，分片与元数据暂存在 `{VERHUB_STORAGE_DIR}/staging/uploads/`，24 小时过期由定时任务清理）、文件登记与 GitHub Release 附件镜像（`FileIngestService`）、进程内后台任务（`FileJobsService`：WebDAV 转存与附件下载，启动时接管 `PENDING` 文件）、直链分发（`DistController`，`GET /dist/f/{projectKey}/{fileId}/{filename}`）。存储驱动在 `storage-drivers.ts`，只有本机与 WebDAV 两种
 - `geo`：调用方来源解析。`GeoLocationService` 做 IP → 国家/地区解析与缓存，`ClientOriginService` 把请求拼装成各上报表要写入的来源字段。模块声明为 `@Global`，因为四个采集点都要用，且服务持有进程级缓存，不能被重复实例化
 - `database`：PrismaService（连接池上限由 `VERHUB_DB_POOL_SIZE` 控制，不用 Prisma 按核数推算的默认值）与 `ProjectResolverService`（project key / 别名 → 当前 key，命中结果缓存 30 秒；改名、删除项目或别名后必须调用 `invalidate()`），以及公开读缓存 `PublicCacheService`（见「公开读缓存」）
@@ -142,10 +143,10 @@ Webhook 鉴权（Project）：
 
 公开上报限流：
 
-- 四个公开写接口（`/public/{projectKey}/logs`、`/feedbacks`、`/events`、`/versions/check-update`）挂 `ClientIpThrottlerGuard`，单 IP 每分钟默认 300 次（`VERHUB_PUBLIC_RATE_LIMIT` 可调），超限返回 429。
+- 公开写接口（`/public/{projectKey}/logs`、`/feedbacks`、`/events`、`/versions/check-update`、`/surveys/{surveyId}/responses`）与调查清单 `GET /public/{projectKey}/surveys` 挂 `ClientIpThrottlerGuard`，单 IP 每分钟默认 300 次（`VERHUB_PUBLIC_RATE_LIMIT` 可调），超限返回 429。
 - 数据主体权利的两个自助端点（`GET` / `DELETE /public/{projectKey}/events/me`）限流严得多：单 IP 每小时 10 次。正常用户一小时行使不了十次权利，而一个能无限次调用的导出接口本身就是个数据外泄面。
 - 去重只挡重复载荷的存储，构造不同载荷的洪泛仍会无上限写库并触发 geo 解析，限流是这层的硬上限。
-- 计数按 `extractClientIp` 解析出的真实客户端 IP，而非连接对端——否则 CDN/nginx 后面全体访客共用一个桶。只挂公开写接口：管理端与被 Next SSR 代理拉取的公开只读接口（版本列表、项目详情等）不限流，免得误伤 SSR 出口 IP。
+- 计数按 `extractClientIp` 解析出的真实客户端 IP，而非连接对端——否则 CDN/nginx 后面全体访客共用一个桶。调查清单结果因人而异、每次都要查库，且不经 SSR 代理，所以同样限流；管理端与被 Next SSR 代理拉取的公开只读接口（版本列表、项目详情等）不限流，免得误伤 SSR 出口 IP。
 
 上报去重：
 
@@ -160,7 +161,7 @@ Webhook 鉴权（Project）：
 
 公开读缓存（`PublicCacheService`）：
 
-- 项目详情、版本（含 `check-update`）、公告、条款的公开响应缓存在各后端进程内，总量约 1600 万字符，按最久未用淘汰；相同的并发请求只查一次库。带 `search` 的列表不缓存，错误响应不缓存。请求统计在缓存之外，命中缓存照常计数。
+- 项目详情、版本（含 `check-update`）、公告、条款的公开响应与调查的投放定义缓存在各后端进程内，总量约 1600 万字符，按最久未用淘汰；相同的并发请求只查一次库。带 `search` 的列表不缓存，错误响应不缓存。请求统计在缓存之外，命中缓存照常计数。
 - **失效不靠业务代码逐处调用**。迁移 `20261218130000_content_revision` 在内容表上建了触发器，提交时把事务号写进单行表 `ContentRevision`；每个实例每秒轮询一次，变化即整体清空。其他实例、后台任务、直接改库的写入因此都能覆盖到，最迟约 1 秒生效。轮询失败时由 30 秒有效期兜底。
 - 本实例处理的管理端与 webhook 写请求由 `PublicCacheInvalidationInterceptor` 在响应发出前清空，写完立刻读到新内容。
 - 触发器是 `DEFERRABLE INITIALLY DEFERRED`：行锁只在提交瞬间持有，不会与业务语句交叉死锁。**新增会出现在公开响应里的表时，必须在迁移里补上同一个触发器**，否则改动最长 30 秒才可见。
@@ -196,6 +197,16 @@ Webhook 鉴权（Project）：
 - 窗口由 `VERHUB_DEDUP_WINDOW_SECONDS` 控制，默认 60 秒，设为 0 或非法值即关闭。
 - 语义刻意粗糙，不是精确一次投递：超过窗口的重试会被保留，因为真正在反复发生的事件本身就值得看见。事件采集不适用这段语义，理由见上。
 
+快速调查（Surveys）：
+
+- **谁能看到由服务端决定，什么时候弹由 SDK 决定**。`GET /public/{projectKey}/surveys` 只返回该匿名标识此刻有资格的调查（进行中、在时间窗内、命中平台 / 版本 / 语言 / 国家 / 抽样、未收满、没答过），附带触发条件；SDK 在本地匹配启动与事件触发、累计次数、控制间隔。设了某项定向而客户端该项未知时不返回，与公告的可见版本范围同一原则。
+- 进程内只缓存项目的投放定义，按人的筛选在缓存之后做，响应带 `Cache-Control: no-store`。客户端按 `ttl_seconds`（3600）缓存清单，因此后台改动最长一小时后才到达已有缓存的客户端；提交答卷时不重新核对定向，只看状态、时间窗与上限。
+- 抽样取 `sha256(surveyId:distinctId)`，选项打乱取 `sha256(surveyId:questionKey:optionKey:distinctId)`，都不落库，同一个人每次结果相同。
+- 每个标识每条调查一份答卷，由 `(surveyId, distinctId)` 唯一索引保证。有上限的调查提交时锁住调查行再计数，收满即转 `ENDED`。重复、已停止、已收满都返回 200 与 `accepted: false`，客户端不必重试；只有答案不合法返回 400。
+- 首次发布后题目结构锁定（`publishedAt` 非空即锁），只能改文案，保证同一条调查的答卷可以放在一起统计。
+- `SurveyResponse` 不存 IP 与 User-Agent，也不在保留期清理之列，只随调查、项目或 `events/me`（及管理端代删）一起删除。提交共用事件采集的新标识限额（`Project.eventNewIdsPerIpDaily`）。
+- 项目级的 `event_collection_enabled` 不影响调查。`survey_shown` / `survey_dismissed` / `survey_submitted` 由 SDK 经事件通道上报，首次发布时自动登记，事件白名单模式下也能收到。
+
 ### 事件采集的两条额外规则
 
 - **时钟钳制**：客户端声明的 `occurred_at` 落在 `[now - VERHUB_EVENT_CLOCK_SKEW_SECONDS, now + 5min]` 之外时回退到服务端接收时间。离线补发要求信任客户端时间（否则补上来的事件全堆在恢复联网那一刻），但不能让一台时钟错乱的设备把趋势图的横轴拉到没法看。
@@ -229,7 +240,7 @@ Webhook 鉴权（Project）：
 
 当前核心页面：
 
-- 项目管理、版本管理、公告管理、反馈管理、日志审计、Token 管理，均基于同一套 `DataTable`；行为分析（`/admin/events`，七个子页）复用统计大屏的图表组件，不另起一套
+- 项目管理、版本管理、公告管理、反馈管理、日志审计、Token 管理，均基于同一套 `DataTable`；行为分析（`/admin/events`，七个子页）复用统计大屏的图表组件，不另起一套；快速调查（`/admin/surveys`）的列表、编辑器与结果页在 `web/components/surveys/`
 
 状态设计：
 

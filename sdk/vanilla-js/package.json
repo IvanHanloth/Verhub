@@ -8,6 +8,6 @@
   "main": "verhub-sdk.js",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test verhub-sdk.test.mjs"
+    "test": "node --test verhub-sdk.test.mjs surveys.test.mjs"
   }
 }

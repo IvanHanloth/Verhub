@@ -1,16 +1,16 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
 import { Platform, Prisma } from "@prisma/client"
 
+import {
+  findClientVersionSortKey,
+  findRegisteredLocales,
+  mapTranslations,
+} from "../database/client-preferences"
 import { PrismaService } from "../database/prisma.service"
 import { ProjectResolverService } from "../database/project-resolver.service"
 import { nowSeconds } from "../common/utils"
-import {
-  matchRegisteredLocale,
-  NO_LOCALE,
-  resolveLocalePreference,
-  type LocaleResolution,
-} from "../common/locale"
-import { fromPlatforms, type PlatformValue } from "../common/platform"
+import { NO_LOCALE, resolveLocalePreference, type LocaleResolution } from "../common/locale"
+import { fromPlatforms, toUniquePlatforms, type PlatformValue } from "../common/platform"
 import { searchContains } from "../common/query-filters"
 import { toComparableVersionSortKey } from "../versions/version-comparator"
 import { AnnouncementTranslationDto, CreateAnnouncementDto } from "./dto/create-announcement.dto"
@@ -58,14 +58,6 @@ type AnnouncementItem = {
 
 /** 带译文一起取出来的公告行。译文由调用方决定是取某一个语言还是全部。 */
 type AnnouncementRow = Prisma.AnnouncementGetPayload<{ include: { translations: true } }>
-
-function normalizePlatforms(platforms?: PlatformValue[]): Platform[] {
-  if (!platforms) {
-    return []
-  }
-
-  return Array.from(new Set(platforms.map((item) => item.trim().toUpperCase()))) as Platform[]
-}
 
 type AnnouncementListResponse = {
   total: number
@@ -230,7 +222,7 @@ export class AnnouncementsService {
   ): Promise<AnnouncementListResponse> {
     const normalizedProjectKey = await this.resolveProjectKey(projectKey)
     const [clientSortKey, { locale, message: localeMessage }] = await Promise.all([
-      this.resolveClientVersionSortKey(normalizedProjectKey, query.version),
+      findClientVersionSortKey(this.prisma, normalizedProjectKey, query.version),
       this.resolveRegisteredLocale(normalizedProjectKey, query.locale),
     ])
 
@@ -270,7 +262,7 @@ export class AnnouncementsService {
   ): Promise<AnnouncementItem> {
     const normalizedProjectKey = await this.resolveProjectKey(projectKey)
     const [clientSortKey, { locale, message: localeMessage }] = await Promise.all([
-      this.resolveClientVersionSortKey(normalizedProjectKey, query?.version),
+      findClientVersionSortKey(this.prisma, normalizedProjectKey, query?.version),
       this.resolveRegisteredLocale(normalizedProjectKey, query?.locale),
     ])
 
@@ -307,7 +299,7 @@ export class AnnouncementsService {
         content: dto.content,
         isPinned: dto.is_pinned ?? false,
         isHidden: dto.is_hidden ?? false,
-        platforms: normalizePlatforms(dto.platforms),
+        platforms: toUniquePlatforms(dto.platforms ?? []),
         author: dto.author,
         minComparableVersion: dto.min_comparable_version,
         maxComparableVersion: dto.max_comparable_version,
@@ -354,7 +346,7 @@ export class AnnouncementsService {
         content: dto.content,
         isPinned: dto.is_pinned,
         isHidden: dto.is_hidden,
-        platforms: dto.platforms ? normalizePlatforms(dto.platforms) : undefined,
+        platforms: dto.platforms ? toUniquePlatforms(dto.platforms) : undefined,
         author: dto.author,
         minComparableVersion: dto.min_comparable_version,
         maxComparableVersion: dto.max_comparable_version,
@@ -424,35 +416,6 @@ export class AnnouncementsService {
   }
 
   /**
-   * 客户端上报的版本号 → 定长排序键。
-   *
-   * 先直接当可比较版本号换算；换算不了再去版本表按 version 精确查一次，取那条已经
-   * 算好的排序键——客户端报的通常是展示用的版本号（可能带自家的命名习惯），
-   * 不该要求它先自行换算成可比较版本号。两条路都不通就返回 null，等同没报版本号。
-   */
-  private async resolveClientVersionSortKey(
-    projectKey: string,
-    version: string | undefined,
-  ): Promise<string | null> {
-    const trimmed = version?.trim()
-    if (!trimmed) {
-      return null
-    }
-
-    const direct = toComparableVersionSortKey(trimmed)
-    if (direct) {
-      return direct
-    }
-
-    const record = await this.prisma.version.findFirst({
-      where: { projectKey, version: trimmed },
-      select: { comparableVersionSort: true },
-    })
-
-    return record?.comparableVersionSort ?? null
-  }
-
-  /**
    * 语言偏好 → 项目注册表里的主标签；没命中时 locale 为 null 并带一句提示。
    * 主标签与同义标签一视同仁地匹配，命中同义标签也返回主标签。
    */
@@ -464,10 +427,7 @@ export class AnnouncementsService {
       return NO_LOCALE
     }
 
-    const registered = await this.prisma.projectLocale.findMany({
-      where: { projectKey },
-      select: { locale: true, aliases: true },
-    })
+    const registered = await findRegisteredLocales(this.prisma, projectKey)
 
     return resolveLocalePreference(registered, locale)
   }
@@ -490,24 +450,9 @@ export class AnnouncementsService {
       return []
     }
 
-    const registered = await this.prisma.projectLocale.findMany({
-      where: { projectKey },
-      select: { locale: true, aliases: true },
-    })
+    const registered = await findRegisteredLocales(this.prisma, projectKey)
 
-    const seen = new Set<string>()
-    return translations.map((item) => {
-      const canonical = matchRegisteredLocale(registered, item.locale)
-      if (!canonical) {
-        throw new BadRequestException(
-          `Locale "${item.locale}" is not registered for this project. Register it first.`,
-        )
-      }
-      if (seen.has(canonical)) {
-        throw new BadRequestException(`Duplicate translation for locale "${item.locale}"`)
-      }
-      seen.add(canonical)
-
+    return mapTranslations(registered, translations, (item, locale) => {
       const title = item.title?.trim() || null
       const content = item.content?.trim() || null
       const isHidden = item.is_hidden ?? false
@@ -517,7 +462,7 @@ export class AnnouncementsService {
         )
       }
 
-      return { locale: canonical, title, content, isHidden }
+      return { locale, title, content, isHidden }
     })
   }
 

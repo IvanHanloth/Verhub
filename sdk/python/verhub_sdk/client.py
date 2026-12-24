@@ -163,8 +163,11 @@ class VerhubClient:
         """
         关闭连接池与后台线程池，等在途请求收尾。
 
-        会先把事件队列里剩下的发出去。自定义 ``http_client`` 由调用方自己关。
+        会先停掉快速调查的后台工作，并把事件队列里剩下的发出去。自定义 ``http_client``
+        由调用方自己关。
         """
+        if self._http._surveys is not None:
+            self._http._surveys.close()
         # 队列是懒建的，没用过采集就不要把它建出来。
         if self._http._analytics is not None:
             self._http.analytics.close()

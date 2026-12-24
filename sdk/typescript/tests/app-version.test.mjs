@@ -35,7 +35,7 @@ test("应用标识里的版本随事件上报，beacon 兜底也带上", async (
     value: { sendBeacon: (_url, blob) => sent.push(blob) > 0 },
   })
   try {
-    client.public.beaconEvents({ distinct_id: "d", events: [] })
+    client.public.beaconEvents({ distinct_id: "d", events: [] }, "demo")
   } finally {
     if (saved) Object.defineProperty(globalThis, "navigator", saved)
     else delete globalThis.navigator

@@ -7,6 +7,8 @@ export const AVAILABLE_API_SCOPES = [
   "announcements:write",
   "events:read",
   "events:write",
+  "surveys:read",
+  "surveys:write",
   "feedbacks:read",
   "feedbacks:write",
   "logs:read",

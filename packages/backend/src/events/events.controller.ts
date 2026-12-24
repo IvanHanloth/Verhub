@@ -100,15 +100,17 @@ export class EventsController {
   /**
    * 数据主体的删除权（GDPR Art.17）。
    *
-   * 删明细与日活去重行；小时汇总不删——它不含任何标识符，无法回溯到具体设备，
+   * 删明细、日活去重行与调查答卷；小时汇总不删——它不含任何标识符，无法回溯到具体设备，
    * 属于匿名数据。这条界线在隐私政策里有明示。
    */
   @Delete("public/:projectKey/events/me")
   @UseGuards(ClientIpThrottlerGuard)
   @Throttle(SUBJECT_RIGHTS_QUOTA)
   async deleteMyData(@Param("projectKey") projectKey: string, @Query() query: EventSubjectDto) {
-    const { deleted } = await this.ingestService.deleteSubject(projectKey, query.distinct_id)
-    return { success: true, deleted }
+    return {
+      success: true,
+      ...(await this.ingestService.deleteSubject(projectKey, query.distinct_id)),
+    }
   }
 
   @Get("events/_status")

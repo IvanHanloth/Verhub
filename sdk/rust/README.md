@@ -204,12 +204,11 @@ match client.admin().list_projects().await {
 ## 事件采集
 
 ```rust
-client.public().track("checkout_clicked", None).await;
+client.public().track("checkout_clicked", None).await?;
 client.public().flush().await?;   // 进程退出前必须调一次
 ```
 
-`track()` 入队即返回，不返回 `Result`——发送失败会留在队列里按指数退避重发，靠幂等键
-保证不重复入库；埋点失败不该让业务代码多一条错误分支。要确认是否送达用 `flush()`。
+发送失败不会从 `track()` 报错：事件留在队列里等下次重发，靠幂等键保证不重复入库。
 
 **事件名无需预先在后台登记**，服务端第一次收到就自动建立定义。建议用小写下划线
 形式，服务端只接受字母、数字、下划线、点、连字符与冒号。
@@ -254,8 +253,8 @@ let client = VerhubClient::builder(base_url)
 
 ### 本地存储
 
-这是整个 SDK 里**唯一**会在设备上写入数据的能力。其余能力（查询、检查更新、反馈、
-日志）仍然一个字节都不落盘。
+只有事件采集与[快速调查](#快速调查)会在设备上写入数据。其余能力（查询、检查更新、反馈、
+日志）一个字节都不落盘。
 
 | 平台    | 位置                                                                  |
 | ------- | --------------------------------------------------------------------- |
@@ -263,13 +262,18 @@ let client = VerhubClient::builder(base_url)
 | macOS   | `~/Library/Application Support/verhub-sdk/<命名空间>.json`            |
 | Linux   | `$XDG_STATE_HOME/verhub-sdk/<命名空间>.json`，未设则 `~/.local/state` |
 
-每个命名空间一个文件，文件里三个键：
+每个命名空间一个文件，文件里六个键：
 
-| 键            | 内容                  |
-| ------------- | --------------------- |
-| `distinct_id` | 匿名标识，随机 UUIDv4 |
-| `queue`       | 待发送事件            |
-| `opt_out`     | 退出标记，值为 `"1"`  |
+| 键              | 内容                       |
+| --------------- | -------------------------- |
+| `distinct_id`   | 匿名标识，随机 UUIDv4      |
+| `queue`         | 待发送事件                 |
+| `opt_out`       | 退出标记，值为 `"1"`       |
+| `survey_cache`  | 可参与的调查               |
+| `survey_state`  | 哪些调查弹过、答过或关掉过 |
+| `survey_outbox` | 断网时没交上去的答卷       |
+
+后三个只在用了[快速调查](#快速调查)时才会出现。
 
 **匿名标识是随机数，不含任何设备特征**，也不读取设备上的既有标识（序列号、MAC、
 广告 ID）。它只在本应用本实例内有效，跨应用、跨设备都识别不出同一个人。存在的唯一
@@ -296,8 +300,8 @@ let client = VerhubClient::builder(base_url)
 写入是「先写临时文件再 rename」，进程中途退出不会留下损坏的状态文件。同一命名空间下
 两个进程同时写仍是后写者赢——事件带幂等键，最坏结果是重发（服务端去重）。
 
-`set_project_key()` 换绑项目后，队列会按新命名空间重建；旧项目攒下的事件留在它自己的
-文件里等下次补发，**不会**被错发进新项目。
+`set_project_key()` 换绑项目后，旧项目还没发完的事件留在本地，绑定回去后随下次发送补发，
+**不会**错发进新项目，多个项目共用一个 `namespace` 时也一样。想尽量在换绑前发完，先调 `flush()`。
 
 目录不可写时静默退回内存。`persistence` 控制落盘程度：`Device`（默认）、`Session`
 （只在内存里，重启即换新）、`None`（完全不生成持久标识，也不落盘）。
@@ -312,7 +316,7 @@ client.public().reset_identity();   // 继续采集但换新标识，切断与�
 client.public().distinct_id();      // 当前标识；未采集状态下为 None
 ```
 
-`opt_out()` 会**删掉** `distinct_id` 与 `queue`，同时**写入** `opt_out`。退出标记本身
+`opt_out()` 会**删掉** `distinct_id`、`queue` 与三个 `survey_` 开头的键，同时**写入** `opt_out`。退出标记本身
 必须落盘，否则重启即失效——存「用户已拒绝」这个事实是执行用户选择所必需的，不在需要
 同意的范围内。
 
@@ -347,11 +351,363 @@ client.public().delete_my_data(None).await?;   // 删除（Art.17）
 `Error::MissingDistinctId`，请求不会发出去。管理端可代为删除：
 `client.admin().delete_event_subject(id)`。
 
-删除范围是事件明细与日活去重记录；**小时汇总不删**。它只保存计数、不含任何标识符、
+删除成功后，本机还没交上去的调查答卷也会一并丢弃。
+
+删除范围是事件明细、日活去重记录与调查答卷；**小时汇总不删**。它只保存计数、不含任何标识符、
 精度为自然小时，无法回溯到具体设备或还原访问序列，属于匿名数据。
+
+## 快速调查
+
+在应用里弹出一到三道题的小调查。题目、投放对象和弹出时机都在后台设置，应用里只写一次
+展示代码，以后新建调查不用再发版。
+
+### 三步接入
+
+1. 后台「快速调查」里新建一条调查，选好触发方式，点发布。
+2. 登记一个回调，SDK 会在合适的时机把调查交给它：
+
+   ```rust
+   use verhub_sdk::SurveyOptions;
+
+   let (sender, receiver) = std::sync::mpsc::channel();
+   client.public().on_survey(
+       move |survey| { let _ = sender.send(survey); },
+       SurveyOptions { locale: Some("zh-CN".into()), ..Default::default() },
+   );
+   ```
+
+3. 在界面线程里从 `receiver` 取出调查并画出题目；使用者提交时调
+   `survey.submit(&answers).await`，关掉时调 `survey.dismiss()`。
+
+`survey` 上有 `id`、`key`、`title`、`description`、`locale`、`questions` 和上面这两个方法。
+`SurveyOptions` 的两项都可省：`locale` 是文案语言，`version` 是应用版本（默认取
+`app_identifier` 里的版本）。不想再接收时调 `client.public().off_survey()`。
+
+### 完整示例
+
+在终端里答题，五种题型都能显示。新建一个项目，`cargo add verhub-sdk` 与
+`cargo add tokio --features full`，把下面的代码存成 `src/main.rs`，再设好环境变量
+`VERHUB_BASE_URL` 运行 `cargo run -- 你的项目标识` 即可。
+
+```rust
+use std::env;
+use std::io::{self, Write};
+use std::time::Duration;
+
+use verhub_sdk::{
+    Survey, SurveyAnswers, SurveyChoice, SurveyOptions, SurveyQuestion, SurveyQuestionKind,
+    VerhubClient,
+};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let base_url =
+        env::var("VERHUB_BASE_URL").unwrap_or_else(|_| "http://localhost:3080/api/v1".into());
+    let mut args = env::args().skip(1);
+    let client = VerhubClient::builder(base_url)
+        .project_key(args.next().unwrap_or_else(|| "verhub".into()))
+        .app_identifier("SurveyDemo/1.0.0")
+        .build()?;
+    let options = SurveyOptions {
+        locale: Some("zh-CN".into()),
+        ..Default::default()
+    };
+
+    let survey = if let Some(key) = args.next() {
+        // 主动入口：有资格就返回调查，否则 None。
+        client.public().get_survey(&key, options).await
+    } else {
+        // 自动触发：回调只负责转交，界面在主流程里画。
+        let (sender, receiver) = std::sync::mpsc::channel();
+        client.public().on_survey(
+            move |survey| {
+                let _ = sender.send(survey);
+            },
+            options,
+        );
+        println!("等待调查弹出（最多 30 秒）……");
+        tokio::task::spawn_blocking(move || receiver.recv_timeout(Duration::from_secs(30)).ok())
+            .await?
+    };
+
+    match survey {
+        Some(survey) => run(survey).await?,
+        None => println!("现在没有可以回答的调查。"),
+    }
+
+    // 退出前把还没发出去的内容发完。
+    client.public().flush().await?;
+    Ok(())
+}
+
+/// 展示一条调查，直到提交成功或用户放弃。
+async fn run(survey: Survey) -> Result<(), Box<dyn std::error::Error>> {
+    loop {
+        let shown = survey.clone();
+        // 读终端会阻塞，放到专门的线程里。
+        let answers = tokio::task::spawn_blocking(move || ask(&shown)).await??;
+        let Some(answers) = answers else {
+            survey.dismiss();
+            println!("已关闭。");
+            return Ok(());
+        };
+        match survey.submit(&answers).await {
+            Ok(()) => {
+                println!("谢谢！");
+                return Ok(());
+            }
+            // 答案不合法，让用户改一改再交。
+            Err(err) if err.status() == Some(400) => {
+                println!("没有提交成功：{err}\n请重新填写。");
+            }
+            // 其他错误重填也没用。
+            Err(err) => {
+                println!("没有提交成功：{err}");
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// 逐题提问；用户输入 q 时返回 `None`。
+fn ask(survey: &Survey) -> io::Result<Option<SurveyAnswers>> {
+    println!("\n== {} ==", survey.title);
+    if let Some(description) = &survey.description {
+        println!("{description}");
+    }
+    println!("（选填题直接回车跳过，输入 q 关闭）");
+
+    let mut answers = SurveyAnswers::new();
+    for question in &survey.questions {
+        // 当前 SDK 不认识的题型没法渲染，跳过。
+        if matches!(question.kind, SurveyQuestionKind::Other(_)) {
+            continue;
+        }
+        loop {
+            describe(question);
+            let line = read_line()?;
+            match line.as_str() {
+                "q" => return Ok(None),
+                "" if !question.required => break,
+                text => {
+                    if collect(question, text, &mut answers) {
+                        break;
+                    }
+                    println!("输入无效，请重试。");
+                }
+            }
+        }
+    }
+    Ok(Some(answers))
+}
+
+/// 打印一道题与作答方式。
+fn describe(question: &SurveyQuestion) {
+    let mark = if question.required { "*" } else { "" };
+    println!("\n{}{mark}", question.title);
+    if let Some(description) = &question.description {
+        println!("{description}");
+    }
+    match &question.kind {
+        SurveyQuestionKind::Boolean {
+            true_label,
+            false_label,
+        } => {
+            let yes = true_label.as_deref().unwrap_or("是");
+            let no = false_label.as_deref().unwrap_or("否");
+            println!("  y = {yes}，n = {no}");
+        }
+        SurveyQuestionKind::Rating {
+            min,
+            max,
+            min_label,
+            max_label,
+        } => println!(
+            "  {min} {} — {max} {}",
+            min_label.as_deref().unwrap_or(""),
+            max_label.as_deref().unwrap_or("")
+        ),
+        SurveyQuestionKind::SingleChoice { options, .. } => {
+            list(options);
+            println!("  输入一个序号");
+        }
+        SurveyQuestionKind::MultipleChoice {
+            options,
+            max_selections,
+            ..
+        } => {
+            list(options);
+            match max_selections {
+                Some(max) => println!("  输入序号，用逗号分隔，最多 {max} 项"),
+                None => println!("  输入序号，用逗号分隔"),
+            }
+        }
+        SurveyQuestionKind::Text {
+            max_length,
+            placeholder,
+        } => println!(
+            "  {}（最多 {max_length} 字）",
+            placeholder.as_deref().unwrap_or("请输入")
+        ),
+        _ => {}
+    }
+}
+
+/// 打印带序号的选项。
+fn list(options: &[SurveyChoice]) {
+    for (index, option) in options.iter().enumerate() {
+        println!("  {}. {}", index + 1, option.label);
+    }
+}
+
+/// 把一行输入变成这道题的答案，输入无效返回 `false`。
+fn collect(question: &SurveyQuestion, text: &str, answers: &mut SurveyAnswers) -> bool {
+    let key = question.key.as_str();
+    match &question.kind {
+        SurveyQuestionKind::Boolean { .. } => match text {
+            "y" => answers.insert(key, true),
+            "n" => answers.insert(key, false),
+            _ => return false,
+        },
+        SurveyQuestionKind::Rating { min, max, .. } => match text.parse::<i64>() {
+            Ok(score) if (*min..=*max).contains(&score) => answers.insert(key, score),
+            _ => return false,
+        },
+        SurveyQuestionKind::SingleChoice { options, .. } => match pick(options, text) {
+            Some(choice) => answers.insert(key, choice),
+            None => return false,
+        },
+        SurveyQuestionKind::MultipleChoice {
+            options,
+            max_selections,
+            ..
+        } => {
+            let choices: Option<Vec<String>> =
+                text.split(',').map(|part| pick(options, part)).collect();
+            match choices {
+                Some(choices)
+                    if max_selections.map_or(true, |max| choices.len() <= max as usize) =>
+                {
+                    answers.insert(key, choices)
+                }
+                _ => return false,
+            }
+        }
+        SurveyQuestionKind::Text { max_length, .. } => {
+            if text.chars().count() > *max_length as usize {
+                return false;
+            }
+            answers.insert(key, text);
+        }
+        _ => {}
+    }
+    true
+}
+
+/// 由序号取选项的 key。
+fn pick(options: &[SurveyChoice], text: &str) -> Option<String> {
+    let index: usize = text.trim().parse().ok()?;
+    options
+        .get(index.checked_sub(1)?)
+        .map(|option| option.key.clone())
+}
+
+/// 读一行输入；输入流结束时当作关闭。
+fn read_line() -> io::Result<String> {
+    print!("> ");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    if io::stdin().read_line(&mut line)? == 0 {
+        return Ok("q".into());
+    }
+    Ok(line.trim().to_string())
+}
+```
+
+### 题型与答案
+
+答案用 `SurveyAnswers` 收集：逐题 `insert(题目 key, 值)`，或一次写完：
+
+```rust
+use verhub_sdk::SurveyAnswers;
+
+let answers = SurveyAnswers::new()
+    .with("score", 5)
+    .with("features", vec!["dark", "sync"]);
+```
+
+| `question.kind`                      | 题目自带的字段                               | 答案的值                  |
+| ------------------------------------ | -------------------------------------------- | ------------------------- |
+| `SurveyQuestionKind::Boolean`        | `true_label`、`false_label`                  | 是 `true` / 否 `false`    |
+| `SurveyQuestionKind::Rating`         | `min`、`max`、`min_label`、`max_label`       | `min` 到 `max` 之间的整数 |
+| `SurveyQuestionKind::SingleChoice`   | `options`（每项有 `key` 与 `label`）         | 选中项的 `key`            |
+| `SurveyQuestionKind::MultipleChoice` | `options`、`max_selections`（`None` 为不限） | 选中项 `key` 的 `Vec`     |
+| `SurveyQuestionKind::Text`           | `max_length`、`placeholder`                  | 字符串                    |
+
+每道题都有 `key`、`title`、`description`、`required`。没答的选填题不用放进答案。
+`match` 时请留一个 `_` 分支，以后新增的题型会落到那里。
+
+### 主动入口
+
+「参与调查」「功能投票」这类按钮用 `get_survey`，参数是后台填写的调查标识：
+
+```rust
+if let Some(survey) = client.public().get_survey("feature-vote", SurveyOptions::default()).await {
+    run(survey).await?; // 上面示例里的展示函数
+}
+```
+
+任何触发方式的调查都能这样取，不受调查间隔限制，也不需要先登记回调。返回 `None` 表示
+现在不该展示：已经答过或关掉过、不在投放范围内，或者暂时连不上服务端。
+
+### 什么时候会弹
+
+| 后台的触发方式 | 弹出时机                                           |
+| -------------- | -------------------------------------------------- |
+| 主动入口       | 不会自动弹，只能用 `get_survey` 取                 |
+| 启动时         | 登记回调后弹一次，每次启动应用只判断一次           |
+| 事件发生时     | `track()` 了指定事件，且属性与次数都达到后台要求时 |
+
+设了延迟的会再等几秒。同一个人对同一条调查最多自动弹一次，关掉也算；两次弹出之间至少隔
+「调查间隔」（项目设置里改，默认 7 天，0 为不限）。
+
+**没弹出来时依次检查：**
+
+1. 调查是「进行中」吗？是否还没到开始时间、已过结束时间或已收满？
+2. 是不是弹过了，或者离上一条还不到调查间隔？见下面的「反复测试」。
+3. 使用者同意采集了吗？开了 `require_consent` 要先调 `grant_consent()`。
+4. 调查限定了版本或语言吗？限定版本要设 `app_identifier`（或传 `version`），限定语言要传
+   `locale`，且该语言已在项目里注册。平台、国家、抽样比例也会筛掉一部分人。
+5. 刚发布或刚修改？调查清单在本地保留约一小时，刷新或重启都不会提前更新。
+6. 设为「事件发生时」的，`track()` 的事件名、属性名和属性类型都对得上吗？数字 `2` 与字符串 `"2"` 不算
+   相等。
+
+**反复测试：**
+
+1. 后台项目设置里把「调查间隔」设为 0。这个设置和清单一起保留在本地，同样约一小时才更新。
+2. 依次调用 `opt_out()` 与 `opt_in()` 清掉本地记录，再重启应用，就会当作新使用者重新开始，
+   清单和调查间隔也会立刻重新获取。没发出去的事件与答卷会一起清掉。
+
+### 注意事项
+
+- **在 tokio 运行时里调用 `on_survey`**（例如 `#[tokio::main]` 之内），并让客户端一直活着；
+  客户端被丢弃后，还在等延迟的调查不会再弹。
+- **回调在后台任务里执行，不要阻塞它**。读终端、开窗口这类操作放到自己的线程里，像上面的
+  示例那样用通道转交。回调里 panic 只记日志。
+- **离线不丢**：提交时断网或服务端暂时不可用，答卷会存在本地稍后自动补发，`submit()` 照常
+  返回 `Ok(())`。
+- **`submit()` 可能返回错误**：答案不合法时是 `Error::Api`，`status` 为 400，`message` 可以
+  直接显示，改完再交；403 等其他 4xx 也会返回错误，重填没有用，提示一下即可。
+- **`persistence` 设为 `Session` 或 `None` 时什么都不留**：设为「启动时」的调查每次启动都会再弹，
+  没交上去的答卷退出后就丢了。
+- **未同意或已退出采集时整个功能不工作**：不联网、不弹出，`get_survey` 返回 `None`。同意之后
+  自动开始，不用重新登记。
+- **展示、关闭与提交会自动记成事件** `survey_shown`、`survey_dismissed`、`survey_submitted`，
+  不用自己 `track()`。退出前照例调一次 `flush()`。
 
 ## 示例
 
 ```bash
 VERHUB_BASE_URL=http://localhost:3080/api/v1 cargo run --example check_update -- verhub 1.1.0
+VERHUB_BASE_URL=http://localhost:3080/api/v1 cargo run --example survey -- verhub
 ```

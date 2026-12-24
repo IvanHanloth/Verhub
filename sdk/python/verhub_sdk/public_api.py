@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ._http import BaseHttpClient, compact
+from ._surveys import Survey
 from ._unset import UNSET, UnsetType
 from .errors import VerhubError
 from .models import (
@@ -343,19 +344,24 @@ class PublicApi:
 
     def flush(self) -> None:
         """
-        立即发送队列里的所有事件。退出前调用可以避免丢掉最后一批。
+        立即发送队列里的所有事件，用过快速调查时一并补发未送达的答卷。退出前调用可以
+        避免丢掉最后一批。
 
         异步客户端上返回协程，要 ``await``。
         """
-        return self._http.analytics.flush()
+        return (self._http._surveys or self._http.analytics).flush()
 
     def opt_out(self) -> None:
-        """停止采集、丢弃待发队列、删除本地匿名标识，并把退出标记写入本地。"""
+        """停止采集、丢弃待发队列、删除本地匿名标识与调查数据，并把退出标记写入本地。"""
         self._http.analytics.opt_out()
+        if self._http._surveys is not None:
+            self._http._surveys.deactivate()
 
     def opt_in(self) -> None:
         """撤销退出，并生成一个新的匿名标识。"""
         self._http.analytics.opt_in()
+        if self._http._surveys is not None:
+            self._http._surveys.activate()
 
     def has_opted_out(self) -> bool:
         """当前是否处于退出状态。"""
@@ -364,14 +370,20 @@ class PublicApi:
     def grant_consent(self) -> None:
         """``require_consent`` 模式下开闸。在此之前 SDK 不采集、不写盘。"""
         self._http.analytics.grant_consent()
+        if self._http._surveys is not None:
+            self._http._surveys.activate()
 
     def revoke_consent(self) -> None:
         """撤回同意，等价于 :meth:`opt_out` 并回到未同意状态。"""
         self._http.analytics.revoke_consent()
+        if self._http._surveys is not None:
+            self._http._surveys.deactivate()
 
     def reset_identity(self) -> None:
         """换一个新的匿名标识，切断与既往事件序列的关联。保持采集开启。"""
         self._http.analytics.reset_identity()
+        if self._http._surveys is not None:
+            self._http._surveys.reset_identity()
 
     @property
     def distinct_id(self) -> Optional[str]:
@@ -380,10 +392,10 @@ class PublicApi:
 
     def export_my_data(self, distinct_id: Optional[str] = None) -> EventSubjectExport:
         """
-        导出本机匿名标识下的全部事件明细（GDPR Art.15 / Art.20）。
+        导出本机匿名标识下的全部事件明细与调查答卷（GDPR Art.15 / Art.20）。
 
         :param distinct_id: 省略则用当前标识
-        :return: 事件明细
+        :return: 事件明细与 ``survey_responses``（旧服务端没有这个键）
         :raises VerhubError: 没有可用的匿名标识（未采集或已退出）
         """
         return self._http.request(
@@ -395,17 +407,33 @@ class PublicApi:
 
     def delete_my_data(self, distinct_id: Optional[str] = None) -> EventSubjectDeleteResponse:
         """
-        删除本机匿名标识下的全部事件明细（GDPR Art.17）。小时汇总不在删除范围内。
+        删除本机匿名标识下的全部事件明细与调查答卷（GDPR Art.17）。小时汇总不在删除范围内。
+
+        删除的是当前标识时，服务端成功后本地待补发的答卷也一并删除。
 
         :param distinct_id: 省略则用当前标识
         :return: 删除结果
         :raises VerhubError: 没有可用的匿名标识（未采集或已退出）
         """
-        return self._http.request(
+        project_key = self._http.require_project_key()
+        resolved = self._require_distinct_id(distinct_id)
+        queue = self._http.analytics
+
+        def clear_local() -> None:
+            if not queue.owns(resolved):
+                return
+            queue.discard_answers()
+            if self._http._surveys is not None:
+                self._http._surveys.discard_answers(queue)
+
+        surveys = self._http._surveys
+        return self._http.request_then(
+            clear_local,
+            surveys.pause_resend() if surveys is not None else None,
             "DELETE",
             "/public/{projectKey}/events/me",
-            path_params={"projectKey": self._http.require_project_key()},
-            query={"distinct_id": self._require_distinct_id(distinct_id)},
+            path_params={"projectKey": project_key},
+            query={"distinct_id": resolved},
         )
 
     def ingest_events(
@@ -442,6 +470,60 @@ class PublicApi:
                 }
             ),
         )
+
+    # ---- 快速调查 ----
+
+    def on_survey(
+        self,
+        handler: Optional[Callable[[Survey], Any]],
+        *,
+        locale: Optional[str] = None,
+        version: Optional[str] = None,
+    ) -> None:
+        """
+        注册调查的接收函数。该弹调查时 SDK 调用 ``handler(survey)``，由你渲染题目，用户
+        提交时调 ``survey.submit(answers)``，关闭时调 ``survey.dismiss()``。
+
+        立即返回，不发起网络请求，不抛网络错误。重复调用会替换之前的 ``handler``。
+        未同意或已退出采集时不会弹，激活后自动开始。
+
+        同步客户端上 ``handler`` 在 SDK 的守护线程里执行，**不是**主线程，GUI 里要转回
+        主线程再碰控件：tkinter 用 ``queue.Queue`` + ``root.after()`` 轮询，Qt 用信号。
+        异步客户端上 ``handler`` 在当前事件循环里执行，可以是普通函数或 ``async def``；
+        本方法在两种客户端上都不用 ``await``。
+
+        :param handler: 接收函数；传 ``None`` 取消，等待弹出的调查一并取消
+        :param locale: 语言偏好，如 ``zh-CN``；省略则沿用上一次的值
+        :param version: 应用版本；省略则沿用上一次的值，从未给过则取 ``app_identifier``
+            里的版本
+        :raises TypeError: ``handler`` 不可调用
+        """
+        if handler is None and self._http._surveys is None:
+            return
+        self._http.surveys.register(handler, locale=locale, version=version)
+
+    def get_survey(
+        self,
+        key: str,
+        *,
+        locale: Optional[str] = None,
+        version: Optional[str] = None,
+    ) -> Optional[Survey]:
+        """
+        按 key 取一条调查，用于「给我们提意见」这类主动入口。
+
+        不受触发条件、调查间隔与「已弹过」限制。使用者不符合投放条件、已提交或关闭过、
+        未同意采集、调查未进行中或网络失败时都返回 ``None``，不抛错。
+
+        有缓存时不发请求，否则在当前线程上请求一次。异步客户端上返回协程，要 ``await``。
+
+        :param key: 后台里设置的调查 key
+        :param locale: 语言偏好；省略则沿用上一次的值
+        :param version: 应用版本；省略则沿用上一次的值，从未给过则取 ``app_identifier``
+            里的版本
+        :return: 调查，或 ``None``
+        """
+        return self._http.surveys.get(key, locale=locale, version=version)
 
     def _require_distinct_id(self, explicit: Optional[str]) -> str:
         resolved = explicit or self._http.analytics.current_distinct_id()

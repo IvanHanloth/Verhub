@@ -4,6 +4,7 @@ import { Platform, Prisma } from "@prisma/client"
 import { PrismaService } from "../database/prisma.service"
 import { ProjectResolverService } from "../database/project-resolver.service"
 import { tzOffsetColumn, UNKNOWN_CLIENT_CLOCK, type ClientClock } from "../common/client-clock"
+import { fromPlatform } from "../common/platform"
 import { nowSeconds } from "../common/utils"
 import { toDayBucket, toHourBucket } from "../stats/bucket-utils"
 import { UNKNOWN_REGION } from "../stats/request-stats.service"
@@ -164,10 +165,15 @@ export class EventsIngestService {
     }
   }
 
-  /** 按 distinct_id 导出全部事件明细，供数据主体行使访问权与可携带权。 */
+  /** 按 distinct_id 导出全部事件明细与调查答卷，供数据主体行使访问权与可携带权。 */
   async exportSubject(projectKey: string, distinctId: string) {
     const normalizedProjectKey = await this.resolveProjectKey(projectKey)
 
+    const surveyResponses = await this.prisma.surveyResponse.findMany({
+      where: { projectKey: normalizedProjectKey, distinctId },
+      orderBy: { createdAt: "asc" },
+      include: { survey: { select: { key: true } } },
+    })
     const records = await this.prisma.eventRecord.findMany({
       where: { projectKey: normalizedProjectKey, distinctId },
       orderBy: { occurredAt: "asc" },
@@ -210,29 +216,48 @@ export class EventsIngestService {
         platform_version: record.platformVersion,
         app_version: record.appVersion,
       })),
+      survey_responses: surveyResponses.map((response) => ({
+        survey_id: response.surveyId,
+        survey_key: response.survey.key,
+        answers: response.answers,
+        locale: response.locale,
+        app_version: response.appVersion,
+        platform: fromPlatform(response.platform),
+        platform_version: response.platformVersion,
+        country_code: response.countryCode,
+        country_name: response.countryName,
+        region_name: response.regionName,
+        created_at: response.createdAt,
+      })),
     }
   }
 
   /**
    * 按 distinct_id 删除全部可关联到该标识的数据。
    *
-   * 只删明细与日活去重行。EventStat 不删：它是纯计数，不含任何标识符，时间精度
+   * 删明细、日活去重行与调查答卷。EventStat 不删：它是纯计数，不含任何标识符，时间精度
    * 为自然小时，无法回溯到具体设备或还原访问序列——按 GDPR Recital 26 属于匿名
    * 数据，不在个人数据的范围内。这条界线在隐私政策里有明示。
    */
-  async deleteSubject(projectKey: string, distinctId: string): Promise<{ deleted: number }> {
+  async deleteSubject(
+    projectKey: string,
+    distinctId: string,
+  ): Promise<{ deleted: number; deleted_survey_responses: number }> {
     const normalizedProjectKey = await this.resolveProjectKey(projectKey)
 
-    const [records] = await this.prisma.$transaction([
+    const [records, , surveyResponses] = await this.prisma.$transaction([
       this.prisma.eventRecord.deleteMany({
         where: { projectKey: normalizedProjectKey, distinctId },
       }),
       this.prisma.eventActiveUser.deleteMany({
         where: { projectKey: normalizedProjectKey, distinctId },
       }),
+      this.prisma.surveyResponse.deleteMany({
+        where: { projectKey: normalizedProjectKey, distinctId },
+      }),
     ])
 
-    return { deleted: records.count }
+    return { deleted: records.count, deleted_survey_responses: surveyResponses.count }
   }
 
   getStatus(): { module: string; implemented: boolean } {
@@ -269,8 +294,10 @@ export class EventsIngestService {
    *
    * 并发下可能略微超发（两个请求同时读到同一个计数），这是可以接受的：目的是把
    * 伪造的量级压下去，不是做精确计费。解析不出来源地址时不限，宁可放过也不误伤。
+   *
+   * 调查答卷共用这份额度。返回 false 表示本次提交应整个丢弃。
    */
-  private async admitIdentity(
+  async admitIdentity(
     projectKey: string,
     distinctId: string,
     ip: string | null,
@@ -306,7 +333,7 @@ export class EventsIngestService {
     }
     if (used >= limit) {
       this.logger.warn(
-        `New identity quota reached for ${projectKey} (${used}/${limit}); batch dropped`,
+        `New identity quota reached for ${projectKey} (${used}/${limit}); submission dropped`,
       )
       return false
     }

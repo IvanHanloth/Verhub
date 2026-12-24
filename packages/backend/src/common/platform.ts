@@ -34,6 +34,11 @@ export function fromPlatforms(platforms: Platform[] | null | undefined): Platfor
   return (platforms ?? []).map((item) => item.toLowerCase() as PlatformValue)
 }
 
+/** 对外的平台列表转数据库枚举，去重。 */
+export function toUniquePlatforms(platforms: PlatformValue[]): Platform[] {
+  return [...new Set(platforms.map((item) => item.toUpperCase() as Platform))]
+}
+
 /**
  * 归一化客户端提交的平台取值：去空白 + 转小写，取值大小写不敏感。
  *

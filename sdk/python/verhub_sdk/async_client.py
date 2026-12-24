@@ -30,7 +30,8 @@ from .public_api import PublicApi
 class AsyncVerhubClient:
     """
     Verhub SDK 的异步入口，接口面与 :class:`~verhub_sdk.client.VerhubClient` 完全
-    一致，只是 ``public`` / ``admin`` 上的方法都要 ``await``。
+    一致，只是 ``public`` / ``admin`` 上的方法都要 ``await``；``on_survey`` 与退出、同意
+    相关的方法（``opt_out`` 等）只改本地状态，是普通方法，不用 ``await``。
 
     .. note::
        本地前置校验（未绑定 ``project_key``、转发反馈却没填联系方式等）在**调用
@@ -125,8 +126,10 @@ class AsyncVerhubClient:
         """
         关闭连接池；自定义 ``http_client`` 由调用方自己关。
 
-        会先把事件队列里剩下的发出去。
+        会先停掉快速调查的后台工作，并把事件队列里剩下的发出去。
         """
+        if self._http._surveys is not None:
+            await self._http._surveys.close()
         # 队列是懒建的，没用过采集就不要把它建出来。
         if self._http._analytics is not None:
             await self._http.analytics.close()

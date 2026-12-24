@@ -10,7 +10,7 @@ export type VerhubOptions = VerhubClientOptions & {
   /**
    * 事件采集配置。省略即启用默认行为：设备级匿名标识 + 本地待发队列。
    *
-   * 这是 SDK 里唯一会在设备上写入数据的能力。面向欧盟用户的接入方应当设置
+   * 事件采集与快速调查会在设备上写入数据。面向欧盟用户的接入方应当设置
    * `requireConsent: true`。
    */
   analytics?: AnalyticsOptions

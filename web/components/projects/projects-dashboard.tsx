@@ -90,6 +90,9 @@ const MAX_EVENT_NEW_IDS_PER_IP_DAILY = 100_000
 const MIN_EVENT_RETENTION_DAYS = 1
 const MAX_EVENT_RETENTION_DAYS = 365
 
+const DEFAULT_SURVEY_COOLDOWN_DAYS = 7
+const MAX_SURVEY_COOLDOWN_DAYS = 365
+
 type FormState = {
   project_key: string
   name: string
@@ -108,6 +111,7 @@ type FormState = {
   event_retention_days: string
   event_allowlist_enabled: boolean
   event_new_ids_per_ip_daily: string
+  survey_cooldown_days: string
   /** 空串表示使用实例默认存储。 */
   storage_backend_id: string
   mirror_github_assets: boolean
@@ -133,6 +137,7 @@ const emptyForm: FormState = {
   event_retention_days: String(DEFAULT_EVENT_RETENTION_DAYS),
   event_allowlist_enabled: false,
   event_new_ids_per_ip_daily: String(DEFAULT_EVENT_NEW_IDS_PER_IP_DAILY),
+  survey_cooldown_days: String(DEFAULT_SURVEY_COOLDOWN_DAYS),
   storage_backend_id: "",
   mirror_github_assets: false,
   translations: {},
@@ -186,6 +191,21 @@ function toEventNewIdsPerIpDaily(value: string): number | undefined {
   }
 
   return limit
+}
+
+/** 留空交给后端用默认值；0 是合法取值，表示不限。 */
+function toSurveyCooldownDays(value: string): number | undefined {
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return undefined
+  }
+
+  const days = Number(trimmed)
+  if (!Number.isInteger(days) || days < 0 || days > MAX_SURVEY_COOLDOWN_DAYS) {
+    throw new Error(`调查间隔需为 0-${MAX_SURVEY_COOLDOWN_DAYS} 之间的整数天`)
+  }
+
+  return days
 }
 
 function toEventRetentionDays(value: string): number | undefined {
@@ -263,6 +283,7 @@ function toMutationInput(
     event_retention_days: toEventRetentionDays(form.event_retention_days),
     event_allowlist_enabled: form.event_allowlist_enabled,
     event_new_ids_per_ip_daily: toEventNewIdsPerIpDaily(form.event_new_ids_per_ip_daily),
+    survey_cooldown_days: toSurveyCooldownDays(form.survey_cooldown_days),
     storage_backend_id: form.storage_backend_id || null,
     mirror_github_assets: form.mirror_github_assets,
     // 只有编辑弹窗会填译文（新建时项目还不存在，必然没注册语言），
@@ -601,6 +622,25 @@ function ProjectFormFields({
           已出现过的标识不受影响。填 0 表示不限。
         </p>
       </label>
+      <label className="space-y-1 text-sm">
+        <span className="text-slate-700 dark:text-slate-300">调查间隔（天）</span>
+        <input
+          type="number"
+          min={0}
+          max={MAX_SURVEY_COOLDOWN_DAYS}
+          step={1}
+          placeholder={String(DEFAULT_SURVEY_COOLDOWN_DAYS)}
+          value={form.survey_cooldown_days}
+          onChange={(event) =>
+            setForm((prev) => ({ ...prev, survey_cooldown_days: event.target.value }))
+          }
+          className={inputClassName}
+        />
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          同一个用户被自动弹出一次调查后，至少隔这么多天才会再弹下一份。填 0 表示不限，
+          由应用主动打开的调查不受限制。
+        </p>
+      </label>
       {storageBackends.length > 0 ? (
         <label className="space-y-1 text-sm">
           <span className="text-slate-700 dark:text-slate-300">文件存储</span>
@@ -834,6 +874,7 @@ export function ProjectsDashboard() {
       event_new_ids_per_ip_daily: String(
         project.event_new_ids_per_ip_daily ?? DEFAULT_EVENT_NEW_IDS_PER_IP_DAILY,
       ),
+      survey_cooldown_days: String(project.survey_cooldown_days ?? DEFAULT_SURVEY_COOLDOWN_DAYS),
       storage_backend_id: project.storage_backend_id ?? "",
       mirror_github_assets: project.mirror_github_assets ?? false,
       translations: toProjectFormTranslations(project.translations),
@@ -864,6 +905,7 @@ export function ProjectsDashboard() {
       event_new_ids_per_ip_daily: String(
         project.event_new_ids_per_ip_daily ?? DEFAULT_EVENT_NEW_IDS_PER_IP_DAILY,
       ),
+      survey_cooldown_days: String(project.survey_cooldown_days ?? DEFAULT_SURVEY_COOLDOWN_DAYS),
       storage_backend_id: project.storage_backend_id ?? "",
       mirror_github_assets: project.mirror_github_assets ?? false,
       // 译文绑在原项目的语言注册上，复制到新建表单没有意义。

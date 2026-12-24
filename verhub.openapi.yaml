@@ -19,6 +19,7 @@ tags:
   - name: Feedbacks
   - name: Logs
   - name: Events
+  - name: Surveys
   - name: Statistics
   - name: Webhooks
   - name: GitHubApp
@@ -3681,7 +3682,7 @@ paths:
       summary: "导出本人的事件数据"
       description: >
         供最终用户行使访问权与可携带权（GDPR Art.15 / Art.20），导出该匿名标识下的
-        全部事件明细。按来源 IP 限流，默认每小时 10 次。
+        全部事件明细与快速调查答卷。按来源 IP 限流，默认每小时 10 次。
       x-verhub-doc: true
       responses:
         "200":
@@ -3695,8 +3696,8 @@ paths:
       tags: [Events]
       summary: "删除本人的事件数据"
       description: >
-        供最终用户行使删除权（GDPR Art.17）。删除该匿名标识下的全部事件明细与日活
-        去重记录。
+        供最终用户行使删除权（GDPR Art.17）。删除该匿名标识下的全部事件明细、日活
+        去重记录与快速调查答卷。
 
 
         小时汇总（事件量统计）不在删除范围内：它只保存计数，不含任何标识符，时间精度
@@ -4420,7 +4421,7 @@ paths:
       summary: "代最终用户删除事件数据"
       description: >
         接入方代最终用户行使删除权（GDPR Art.17）。删除范围与公开的自助端点一致：
-        事件明细与日活去重记录，不含小时汇总。
+        事件明细、日活去重记录与快速调查答卷，不含小时汇总。
 
 
         需要它是因为用户往往通过客服而不是应用内按钮提出请求，而接入方手上只有
@@ -4451,6 +4452,392 @@ paths:
               schema:
                 $ref: "#/components/schemas/ModuleStatusResponse"
 
+  /admin/projects/{projectKey}/surveys:
+    parameters:
+      - $ref: "#/components/parameters/ProjectKeyByPath"
+    get:
+      tags: [Surveys]
+      summary: "获取调查列表"
+      description: "分页返回项目下的快速调查，按创建时间倒序，支持状态与关键字筛选。"
+      x-verhub-doc: true
+      security:
+        - BearerAuth: []
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/SurveyStatus"
+          description: 只看某个状态；不传则不限。
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+          description: 关键字，不区分大小写地匹配 title 与 key。
+          example: nps
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SurveyListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [Surveys]
+      summary: "新增调查"
+      description: >
+        创建一份快速调查。默认为草稿；`status` 给 `active` 即创建并发布，
+        其他状态返回 400。
+
+
+        首次发布时会自动登记 survey_shown、survey_dismissed、survey_submitted 三个
+        事件，开启了事件名白名单的项目也能收到它们。
+      x-verhub-doc: true
+      security:
+        - BearerAuth: []
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSurveyDto"
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SurveyItem"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: key 在项目内已存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /admin/projects/{projectKey}/surveys/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ProjectKeyByPath"
+      - $ref: "#/components/parameters/EntityId"
+    get:
+      tags: [Surveys]
+      summary: "获取单个调查"
+      description: "返回调查的完整定义，含全部译文与已收到的答卷数。"
+      x-verhub-doc: true
+      security:
+        - BearerAuth: []
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SurveyItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Surveys]
+      summary: "更新调查"
+      description: >
+        部分更新，没传的字段不动，可空字段传 null 即清空；`trigger` 与 `translations`
+        传了就整体替换。起止时间与版本范围按更新后的值校验。
+
+
+        状态只能这样流转：draft → active，active ↔ paused，active / paused → ended，
+        ended → active（重新开放）。其余流转返回 409；已达 `max_responses` 时转为
+        active 同样返回 409。
+
+
+        调查发布过之后（`questions_locked` 为 true）题目只能改文案，改动题目的增删、
+        顺序、key、类型、必答、取值范围或选项返回 409；需要调整结构请复制为新调查。
+        译文始终可改。草稿改动题目结构而没传 `translations` 时，已有译文里对不上的
+        部分会被去掉。
+      x-verhub-doc: true
+      security:
+        - BearerAuth: []
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSurveyDto"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SurveyItem"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: key 重复、状态不允许这样流转、已达答卷上限，或改动了已锁定的题目结构
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags: [Surveys]
+      summary: "删除调查"
+      description: "删除调查，连同全部译文与答卷，不可恢复。只想停止收集请改为 paused 或 ended。"
+      x-verhub-doc: true
+      security:
+        - BearerAuth: []
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteSuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/projects/{projectKey}/surveys/{id}/duplicate:
+    parameters:
+      - $ref: "#/components/parameters/ProjectKeyByPath"
+      - $ref: "#/components/parameters/EntityId"
+    post:
+      tags: [Surveys]
+      summary: "复制调查"
+      description: >
+        复制成一份新草稿，key 自动取 `<key>-copy`、`<key>-copy-2` 依次类推。
+        题目、译文、触发与定向原样保留，起止时间清空，答卷不复制。
+      x-verhub-doc: true
+      security:
+        - BearerAuth: []
+        - ApiKeyAuth: []
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SurveyItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/projects/{projectKey}/surveys/{id}/results:
+    parameters:
+      - $ref: "#/components/parameters/ProjectKeyByPath"
+      - $ref: "#/components/parameters/EntityId"
+    get:
+      tags: [Surveys]
+      summary: "获取调查结果"
+      description: >
+        汇总各题的分布、平均分与 NPS，以及展示、关闭与提交数。筛选条件同时作用于
+        这些数字；`dimensions` 不受筛选影响，用来填充筛选项。
+
+
+        `shown` 与 `dismissed` 来自 survey_shown、survey_dismissed 事件，按匿名标识去重，
+        因此只覆盖事件明细保留期内的数据，项目关闭事件采集时为 0。
+      x-verhub-doc: true
+      security:
+        - BearerAuth: []
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SurveyFilterPlatform"
+        - $ref: "#/components/parameters/SurveyFilterAppVersion"
+        - $ref: "#/components/parameters/SurveyFilterCountry"
+        - $ref: "#/components/parameters/StartTime"
+        - $ref: "#/components/parameters/EndTime"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SurveyResults"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/projects/{projectKey}/surveys/{id}/responses:
+    parameters:
+      - $ref: "#/components/parameters/ProjectKeyByPath"
+      - $ref: "#/components/parameters/EntityId"
+    get:
+      tags: [Surveys]
+      summary: "获取答卷明细"
+      description: "分页返回收到的答卷，按提交时间倒序，筛选条件与调查结果相同。"
+      x-verhub-doc: true
+      security:
+        - BearerAuth: []
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/SurveyFilterPlatform"
+        - $ref: "#/components/parameters/SurveyFilterAppVersion"
+        - $ref: "#/components/parameters/SurveyFilterCountry"
+        - $ref: "#/components/parameters/StartTime"
+        - $ref: "#/components/parameters/EndTime"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SurveyResponseListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /public/{projectKey}/surveys:
+    parameters:
+      - $ref: "#/components/parameters/ProjectKeyByPath"
+      - $ref: "#/components/parameters/ClientPlatformHeader"
+      - $ref: "#/components/parameters/ClientPlatformVersionHeader"
+      - $ref: "#/components/parameters/ClientTimeHeader"
+      - $ref: "#/components/parameters/DoNotTrackHeader"
+    get:
+      tags: [Surveys]
+      summary: "获取可用调查"
+      description: >
+        返回该匿名标识此刻可以看到的调查，最多 20 条，按创建时间升序。**使用官方 SDK
+        时不必直接调用本接口**，SDK 会负责拉取、触发、去重与补发。
+
+
+        只返回投放中、在起止时间内、命中定向与采样、没收满且该标识没答过的调查。
+        调查限定了平台、版本、语言或国家，而客户端的对应信息未知时不返回。
+
+
+        何时弹出由客户端按 `trigger` 决定；两次自动弹出至少间隔 `cooldown_seconds` 秒。
+        清单可以缓存 `ttl_seconds` 秒。响应带 `Cache-Control: no-store`，
+        因为结果因人而异，中间层不得缓存。
+
+
+        命中退出信号（`x-verhub-do-not-track: 1`）时 `data` 为空数组。
+      x-verhub-doc: true
+      parameters:
+        - name: distinct_id
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 128
+          description: 客户端持有的匿名标识，与上报事件时用的是同一个。
+          example: 9f1c2a7e-5b40-4a1d-9d3f-2c8e6b4a1f07
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+          description: >-
+            客户端当前版本号。先当可比较版本号解析，解析不了再到项目的版本表里按
+            version 精确查找。不传或解析不出时，限定了版本范围的调查不返回。
+          example: 2.1.0
+        - name: locale
+          in: query
+          required: false
+          schema:
+            type: string
+          description: >-
+            语言偏好，写法不设限，en-US、en_US、en(US) 视为同一个标签。命中项目注册的语言
+            且调查有对应译文时返回译文，逐字段回落到默认文案。不传或未注册时，
+            限定了语言的调查不返回。
+          example: en-US
+        - name: platform
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/Platform"
+          description: >-
+            客户端平台，用于匹配平台定向，优先级低于 x-verhub-platform 请求头。
+            都没有时从 User-Agent 推断。
+        - $ref: "#/components/parameters/ClientPlatformVersionQuery"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicSurveyListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /public/{projectKey}/surveys/{surveyId}/responses:
+    parameters:
+      - $ref: "#/components/parameters/ProjectKeyByPath"
+      - name: surveyId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 调查 id，取自可用调查清单。
+        example: cmsurvey0001
+      - $ref: "#/components/parameters/ClientPlatformHeader"
+      - $ref: "#/components/parameters/ClientPlatformVersionHeader"
+      - $ref: "#/components/parameters/ClientTimeHeader"
+      - $ref: "#/components/parameters/DoNotTrackHeader"
+    post:
+      tags: [Surveys]
+      summary: "提交调查答卷"
+      description: >
+        提交一份答卷。每个匿名标识对同一份调查只能提交一次，先到为准。
+
+
+        没有收下时照常返回 200，`accepted` 为 false 且不入库，客户端不必重试：调查已暂停、
+        已结束、不在起止时间内或已收满，该标识已经提交过，命中退出信号，或来源地址带来的
+        新标识超过了项目的每日上限。收满 `max_responses` 后调查自动结束。
+
+
+        答案不合法返回 400，改正后可以重新提交。调查不存在或仍是草稿返回 404。
+
+
+        服务端另行记录平台、应用版本与解析出的国家和地区，不保存 IP 与 User-Agent。
+        项目的事件采集总开关不影响答卷收集。
+      x-verhub-doc: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmitSurveyResponseDto"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubmitSurveyResponseResult"
+        "400":
+          description: 答案不合法（未知题目、缺少必答、取值或长度超限、全部为空）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     BearerAuth:
@@ -4469,7 +4856,7 @@ components:
         传 API Key 的兼容别名，等价于把同一个 Key 放进 Authorization: Bearer；
         新接入建议统一用 BearerAuth。API Key 按 scope 授权：读接口需要 <资源>:read，
         写接口需要 <资源>:write，写权限不隐含读权限；资源为 projects / versions /
-        announcements / feedbacks / logs / events，另有 stats:read 用于请求统计接口。
+        announcements / feedbacks / logs / events / surveys，另有 stats:read 用于请求统计接口。
         事件分析的只读接口里有几条用 POST（漏斗、留存、路径、指标 DSL），它们仍然
         只需要 events:read——用 POST 只是因为入参是结构化数组，不是因为会写库。
         scope 或项目范围不匹配返回 401。
@@ -4589,6 +4976,8 @@ components:
 
         其余取值、空值与缺失都视为未退出：把无法解析的值当成退出，会让一个写错的
         代理头静默关掉整个实例的采集。
+
+        快速调查同样遵守本头：可用调查返回空清单，提交的答卷不收下。
 
         本头是给**直接对接 HTTP 的接入方**用的。用 SDK 的场景不需要它：SDK 在
         `optOut()` 之后根本不发请求，比发一个会被丢弃的请求更彻底，也不会在接口
@@ -4726,6 +5115,31 @@ components:
         关键字，不区分大小写的子串匹配。命中字段由各接口说明给出；
         空串等同于不传。
       example: timeout
+    SurveyFilterPlatform:
+      name: platform
+      in: query
+      required: false
+      schema:
+        $ref: "#/components/schemas/Platform"
+      description: 只统计该平台提交的答卷。
+    SurveyFilterAppVersion:
+      name: app_version
+      in: query
+      required: false
+      schema:
+        type: string
+        maxLength: 64
+      description: 只统计该应用版本提交的答卷，精确匹配。
+      example: 1.2.0
+    SurveyFilterCountry:
+      name: country_code
+      in: query
+      required: false
+      schema:
+        type: string
+        maxLength: 16
+      description: 只统计来自该国家的答卷，取值见结果的 dimensions.countries。
+      example: CN
     ListPlatform:
       name: platform
       in: query
@@ -5166,6 +5580,14 @@ components:
           description: >-
             单个来源地址（IPv6 按 /64）每天能带进来的新匿名标识数，0 表示不限。
             超出后该来源带着新标识的整批上报被跳过；已经出现过的标识不受影响。
+        survey_cooldown_days:
+          type: integer
+          minimum: 0
+          maximum: 365
+          default: 7
+          description: >-
+            同一使用者两次自动弹出快速调查的最短间隔（天），0 表示不限。
+            应用主动取用的调查不受限制。
         translations:
           type: array
           maxItems: 32
@@ -5273,6 +5695,14 @@ components:
           description: >-
             单个来源地址（IPv6 按 /64）每天能带进来的新匿名标识数，0 表示不限。
             超出后该来源带着新标识的整批上报被跳过；已经出现过的标识不受影响。
+        survey_cooldown_days:
+          type: integer
+          minimum: 0
+          maximum: 365
+          default: 7
+          description: >-
+            同一使用者两次自动弹出快速调查的最短间隔（天），0 表示不限。
+            应用主动取用的调查不受限制。
         translations:
           type: array
           maxItems: 32
@@ -5937,6 +6367,9 @@ components:
         event_new_ids_per_ip_daily:
           type: integer
           description: 单个来源地址每天能带进来的新匿名标识数，0 表示不限
+        survey_cooldown_days:
+          type: integer
+          description: 两次自动弹出快速调查的最短间隔（天），0 表示不限。仅管理接口返回。
         storage_backend_id:
           type: [string, "null"]
           description: 新文件写入的存储后端；null 表示使用实例默认存储
@@ -7058,6 +7491,8 @@ components:
         - FEEDBACK_SUBMIT
         - LOG_UPLOAD
         - EVENT_INGEST
+        - SURVEY_LIST
+        - SURVEY_SUBMIT
 
     StatPlatform:
       type: string
@@ -8875,29 +9310,901 @@ components:
 
     EventSubjectExport:
       type: object
-      required: [distinct_id, total, data]
+      required: [distinct_id, total, data, survey_responses]
       properties:
         distinct_id:
           type: string
         total:
           type: integer
+          description: 事件明细条数，不含调查答卷。
         data:
           type: array
           items:
             $ref: "#/components/schemas/EventSubjectRecord"
+        survey_responses:
+          type: array
+          items:
+            $ref: "#/components/schemas/EventSubjectSurveyResponse"
+          description: 该标识提交过的快速调查答卷，按提交时间升序。
 
     EventSubjectDeleteResponse:
       type: object
-      required: [success, deleted]
+      required: [success, deleted, deleted_survey_responses]
       properties:
         success:
           type: boolean
         deleted:
           type: integer
           description: 删除的事件明细条数。日活去重记录一并删除但不计入此数。
+        deleted_survey_responses:
+          type: integer
+          description: 删除的快速调查答卷数。
       example:
         success: true
         deleted: 128
+        deleted_survey_responses: 1
+
+    EventSubjectSurveyResponse:
+      type: object
+      description: 该匿名标识提交过的一份调查答卷。
+      required:
+        [
+          survey_id,
+          survey_key,
+          answers,
+          locale,
+          app_version,
+          platform,
+          platform_version,
+          country_code,
+          country_name,
+          region_name,
+          created_at,
+        ]
+      properties:
+        survey_id:
+          type: string
+        survey_key:
+          type: string
+        answers:
+          $ref: "#/components/schemas/SurveyAnswers"
+        locale:
+          type: [string, "null"]
+        app_version:
+          type: [string, "null"]
+        platform:
+          type: [string, "null"]
+          description: 小写，取值同 Platform。
+        platform_version:
+          type: [string, "null"]
+        country_code:
+          type: [string, "null"]
+        country_name:
+          type: [string, "null"]
+        region_name:
+          type: [string, "null"]
+        created_at:
+          type: integer
+          format: int64
+
+    SurveyStatus:
+      type: string
+      description: draft 草稿；active 投放中；paused 已暂停；ended 已结束。
+      enum: [draft, active, paused, ended]
+
+    SurveyQuestionType:
+      type: string
+      description: boolean 是否；rating 评分；single_choice 单选；multiple_choice 多选；text 文本。
+      enum: [boolean, rating, single_choice, multiple_choice, text]
+
+    SurveyQuestionOption:
+      type: object
+      required: [key, label]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,31}$"
+          description: 选项标识，题内唯一，也是答案里提交的值。
+        label:
+          type: string
+          maxLength: 100
+
+    SurveyQuestion:
+      type: object
+      description: >-
+        一道题。type 决定可用的字段，提交不属于该类型的字段返回 400；
+        读取时该类型的字段总是齐全，没设置的为 null 或默认值。
+      required: [key, type, title]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,31}$"
+          description: 题目标识，调查内唯一，也是答卷里 answers 的键。
+        type:
+          $ref: "#/components/schemas/SurveyQuestionType"
+        title:
+          type: string
+          maxLength: 200
+        description:
+          type: [string, "null"]
+          maxLength: 500
+        required:
+          type: boolean
+          description: 是否必答。text 默认 false，其余类型默认 true。
+        true_label:
+          type: [string, "null"]
+          maxLength: 50
+          description: 仅 boolean。「是」的按钮文案。
+        false_label:
+          type: [string, "null"]
+          maxLength: 50
+          description: 仅 boolean。「否」的按钮文案。
+        min:
+          type: integer
+          enum: [0, 1]
+          default: 1
+          description: 仅 rating。最低分。
+        max:
+          type: integer
+          minimum: 2
+          maximum: 10
+          default: 5
+          description: 仅 rating。最高分。min 为 0 且 max 为 10 时结果里会算出 NPS。
+        min_label:
+          type: [string, "null"]
+          maxLength: 50
+          description: 仅 rating。最低分旁的文案。
+        max_label:
+          type: [string, "null"]
+          maxLength: 50
+          description: 仅 rating。最高分旁的文案。
+        options:
+          type: array
+          minItems: 2
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/SurveyQuestionOption"
+          description: 仅 single_choice 与 multiple_choice，必填。
+        shuffle:
+          type: boolean
+          default: false
+          description: >-
+            仅 single_choice 与 multiple_choice。打乱选项顺序，同一使用者看到的顺序固定。
+            公开接口直接返回打乱后的选项，不含本字段。
+        max_selections:
+          type: [integer, "null"]
+          minimum: 1
+          description: 仅 multiple_choice。最多选几项，不超过选项数；null 表示不限。
+        max_length:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 500
+          description: 仅 text。最多多少个字符。
+        placeholder:
+          type: [string, "null"]
+          maxLength: 100
+          description: 仅 text。输入框的占位文案。
+      example:
+        key: score
+        type: rating
+        title: 你有多大可能把我们推荐给朋友？
+        required: true
+        min: 0
+        max: 10
+        min_label: 完全不可能
+        max_label: 非常可能
+
+    SurveyQuestionTranslation:
+      type: object
+      description: 一道题的译文，没给的字段沿用默认文案。只能给该题类型具有的字段。
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 500
+        true_label:
+          type: string
+          maxLength: 50
+        false_label:
+          type: string
+          maxLength: 50
+        min_label:
+          type: string
+          maxLength: 50
+        max_label:
+          type: string
+          maxLength: 50
+        placeholder:
+          type: string
+          maxLength: 100
+        options:
+          type: object
+          additionalProperties:
+            type: string
+            maxLength: 100
+          description: 以选项 key 为键的选项文案。
+
+    SurveyTranslationDto:
+      type: object
+      required: [locale]
+      description: >-
+        某个语言下的文案，逐字段覆盖，没给的沿用默认；至少要有一项文案，全空返回 400。
+        读取时四个字段一定存在，未设置的为 null。
+      properties:
+        locale:
+          type: string
+          maxLength: 35
+          description: 必须是该项目已注册的语言（主标签或同义标签均可），存储时归一到主标签。
+        title:
+          type: [string, "null"]
+          maxLength: 128
+        description:
+          type: [string, "null"]
+          maxLength: 1000
+        questions:
+          type: [object, "null"]
+          additionalProperties:
+            $ref: "#/components/schemas/SurveyQuestionTranslation"
+          description: 以题目 key 为键的题目译文；出现未知的题目或选项 key 返回 400。
+      example:
+        locale: en-US
+        title: Quick question
+        questions:
+          score:
+            title: How likely are you to recommend us to a friend?
+
+    SurveyTriggerDto:
+      type: object
+      required: [type]
+      description: 客户端何时弹出调查。与所选类型无关的字段会被忽略并归一成默认值。
+      properties:
+        type:
+          type: string
+          enum: [manual, startup, event]
+          description: >-
+            manual 不自动弹出，由应用按 key 主动取用；startup 应用启动后弹出；
+            event 上报指定事件时弹出。
+        event:
+          type: [string, "null"]
+          maxLength: 64
+          description: >-
+            事件名，type 为 event 时必填，规则同事件上报。不能是调查自身的 survey_shown、
+            survey_dismissed、survey_submitted。
+        count:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 1
+          description: 仅 event。同一使用者第几次命中起弹出。
+        properties:
+          type: [object, "null"]
+          maxProperties: 5
+          additionalProperties:
+            type: [string, number, boolean]
+          description: 仅 event。事件属性的等值条件，全部满足才算命中；null 表示不限。
+        delay_seconds:
+          type: integer
+          minimum: 0
+          maximum: 600
+          default: 0
+          description: 仅 startup 与 event。命中后等待多少秒再弹出。
+      example:
+        type: event
+        event: export_done
+        count: 3
+        properties:
+          plan: pro
+        delay_seconds: 2
+
+    SurveyTrigger:
+      type: object
+      required: [type, event, count, properties, delay_seconds]
+      properties:
+        type:
+          type: string
+          enum: [manual, startup, event]
+        event:
+          type: [string, "null"]
+          description: 仅 type 为 event 时非空。
+        count:
+          type: integer
+          description: 第几次命中起弹出。
+        properties:
+          type: [object, "null"]
+          additionalProperties:
+            type: [string, number, boolean]
+          description: 事件属性的等值条件，全部满足才算命中；null 表示不限。
+        delay_seconds:
+          type: integer
+          description: 命中后等待多少秒再弹出。
+
+    CreateSurveyDto:
+      type: object
+      required: [key, title, questions]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+          description: 调查标识，项目内唯一，供应用主动取用。提交时去首尾空白并转小写。
+        title:
+          type: string
+          maxLength: 128
+        description:
+          type: [string, "null"]
+          maxLength: 1000
+        status:
+          type: string
+          enum: [draft, active]
+          default: draft
+          description: 给 active 即创建并发布。
+        questions:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            $ref: "#/components/schemas/SurveyQuestion"
+        trigger:
+          $ref: "#/components/schemas/SurveyTriggerDto"
+        platforms:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/Platform"
+          description: 平台定向，空数组即不限。
+        min_comparable_version:
+          type: [string, "null"]
+          maxLength: 64
+          description: 版本范围下界（含），留空即该端不限。
+        max_comparable_version:
+          type: [string, "null"]
+          maxLength: 64
+          description: 版本范围上界（含），留空即该端不限。
+        locales:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+          description: 语言定向，必须是项目已注册的语言，空数组即不限。
+        countries:
+          type: array
+          maxItems: 250
+          items:
+            type: string
+            pattern: "^[A-Z]{2}$"
+          description: 国家定向，ISO 3166-1 alpha-2 国家码，空数组即不限。
+        sample_percent:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 100
+          description: 采样比例（百分比）。同一使用者是否命中是固定的。
+        max_responses:
+          type: [integer, "null"]
+          minimum: 1
+          description: 答卷数上限，收满后自动结束；null 表示不限。
+        starts_at:
+          type: [integer, "null"]
+          format: int64
+          description: 开始时间（Unix 秒，含），须早于 ends_at；null 表示不限。
+        ends_at:
+          type: [integer, "null"]
+          format: int64
+          description: 结束时间（Unix 秒，不含）；null 表示不限。
+        translations:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/SurveyTranslationDto"
+      example:
+        key: nps-2026
+        title: 帮我们做得更好
+        status: active
+        questions:
+          - key: score
+            type: rating
+            title: 你有多大可能把我们推荐给朋友？
+            min: 0
+            max: 10
+          - key: reason
+            type: text
+            title: 能说说原因吗？
+        trigger:
+          type: startup
+          delay_seconds: 5
+        sample_percent: 20
+
+    UpdateSurveyDto:
+      type: object
+      description: 字段含义同 CreateSurveyDto，没传的不动。
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+        title:
+          type: string
+          maxLength: 128
+        description:
+          type: [string, "null"]
+          maxLength: 1000
+        status:
+          $ref: "#/components/schemas/SurveyStatus"
+        questions:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            $ref: "#/components/schemas/SurveyQuestion"
+          description: 传了即整体替换全部题目；发布过之后只能改文案。
+        trigger:
+          $ref: "#/components/schemas/SurveyTriggerDto"
+        platforms:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/Platform"
+        min_comparable_version:
+          type: [string, "null"]
+          maxLength: 64
+        max_comparable_version:
+          type: [string, "null"]
+          maxLength: 64
+        locales:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+        countries:
+          type: array
+          maxItems: 250
+          items:
+            type: string
+            pattern: "^[A-Z]{2}$"
+        sample_percent:
+          type: integer
+          minimum: 1
+          maximum: 100
+        max_responses:
+          type: [integer, "null"]
+          minimum: 1
+        starts_at:
+          type: [integer, "null"]
+          format: int64
+        ends_at:
+          type: [integer, "null"]
+          format: int64
+        translations:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/SurveyTranslationDto"
+          description: 传了即整体替换全部译文，空数组即清空；不传则保持原样。
+      example:
+        status: paused
+
+    SurveyItem:
+      type: object
+      required:
+        [
+          id,
+          key,
+          title,
+          description,
+          status,
+          questions,
+          trigger,
+          platforms,
+          min_comparable_version,
+          max_comparable_version,
+          locales,
+          countries,
+          sample_percent,
+          max_responses,
+          starts_at,
+          ends_at,
+          response_count,
+          questions_locked,
+          translations,
+          published_at,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id:
+          type: string
+        key:
+          type: string
+        title:
+          type: string
+        description:
+          type: [string, "null"]
+        status:
+          $ref: "#/components/schemas/SurveyStatus"
+        questions:
+          type: array
+          items:
+            $ref: "#/components/schemas/SurveyQuestion"
+        trigger:
+          $ref: "#/components/schemas/SurveyTrigger"
+        platforms:
+          type: array
+          items:
+            $ref: "#/components/schemas/Platform"
+        min_comparable_version:
+          type: [string, "null"]
+        max_comparable_version:
+          type: [string, "null"]
+        locales:
+          type: array
+          items:
+            type: string
+        countries:
+          type: array
+          items:
+            type: string
+        sample_percent:
+          type: integer
+        max_responses:
+          type: [integer, "null"]
+        starts_at:
+          type: [integer, "null"]
+          format: int64
+        ends_at:
+          type: [integer, "null"]
+          format: int64
+        response_count:
+          type: integer
+          description: 已收到的答卷数。
+        questions_locked:
+          type: boolean
+          description: 是否发布过。发布过之后题目只能改文案。
+        translations:
+          type: array
+          items:
+            $ref: "#/components/schemas/SurveyTranslationDto"
+        published_at:
+          type: [integer, "null"]
+          format: int64
+          description: 首次发布的时间，之后不变；null 表示还没发布过。
+        created_at:
+          type: integer
+          format: int64
+        updated_at:
+          type: integer
+          format: int64
+      example:
+        id: cmsurvey0001
+        key: nps-2026
+        title: 帮我们做得更好
+        description: null
+        status: active
+        questions:
+          - key: score
+            type: rating
+            title: 你有多大可能把我们推荐给朋友？
+            description: null
+            required: true
+            min: 0
+            max: 10
+            min_label: null
+            max_label: null
+        trigger:
+          type: startup
+          event: null
+          count: 1
+          properties: null
+          delay_seconds: 5
+        platforms: []
+        min_comparable_version: null
+        max_comparable_version: null
+        locales: []
+        countries: []
+        sample_percent: 20
+        max_responses: null
+        starts_at: null
+        ends_at: null
+        response_count: 42
+        questions_locked: true
+        translations: []
+        published_at: 1760000000
+        created_at: 1760000000
+        updated_at: 1760000000
+
+    SurveyListResponse:
+      type: object
+      required: [total, data]
+      properties:
+        total:
+          type: integer
+          example: 1
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SurveyItem"
+
+    SurveyDistributionItem:
+      type: object
+      required: [value, label, count]
+      properties:
+        value:
+          type: [boolean, integer, string]
+          description: boolean 题为布尔值，rating 题为分数，选择题为选项 key。
+        label:
+          type: string
+        count:
+          type: integer
+
+    SurveyQuestionResult:
+      type: object
+      required: [key, type, title, answered, average, nps, distribution]
+      properties:
+        key:
+          type: string
+        type:
+          $ref: "#/components/schemas/SurveyQuestionType"
+        title:
+          type: string
+        answered:
+          type: integer
+          description: 回答了本题的答卷数。
+        average:
+          type: [number, "null"]
+          description: 平均分，保留两位小数；非 rating 题或没人回答时为 null。
+        nps:
+          type: [number, "null"]
+          description: >-
+            净推荐值（-100 到 100），9 分及以上的占比减去 6 分及以下的占比。
+            仅 0 到 10 分的 rating 题且有人回答时非空。
+        distribution:
+          type: array
+          items:
+            $ref: "#/components/schemas/SurveyDistributionItem"
+          description: >-
+            按定义顺序列出全部取值，没人选的计 0；text 题为空数组。
+            多选题各项计数之和可能大于 answered。
+
+    SurveyResults:
+      type: object
+      required: [survey_id, total_responses, shown, dismissed, questions, dimensions]
+      properties:
+        survey_id:
+          type: string
+        total_responses:
+          type: integer
+        shown:
+          type: integer
+          description: 看到过调查的人数。
+        dismissed:
+          type: integer
+          description: 关闭过调查的人数。
+        questions:
+          type: array
+          items:
+            $ref: "#/components/schemas/SurveyQuestionResult"
+        dimensions:
+          type: object
+          description: 全部答卷里出现过的筛选项及计数，从多到少，不受当前筛选影响。
+          required: [platforms, app_versions, countries]
+          properties:
+            platforms:
+              type: array
+              items:
+                type: object
+                required: [value, count]
+                properties:
+                  value:
+                    $ref: "#/components/schemas/Platform"
+                  count:
+                    type: integer
+            app_versions:
+              type: array
+              description: 最多列出 100 个版本。
+              items:
+                type: object
+                required: [value, count]
+                properties:
+                  value:
+                    type: string
+                  count:
+                    type: integer
+            countries:
+              type: array
+              items:
+                type: object
+                required: [value, label, count]
+                properties:
+                  value:
+                    type: string
+                    description: 国家码；LOCAL 为内网地址。无法解析归属地的答卷不在其中。
+                  label:
+                    type: string
+                  count:
+                    type: integer
+      example:
+        survey_id: cmsurvey0001
+        total_responses: 2
+        shown: 5
+        dismissed: 1
+        questions:
+          - key: useful
+            type: boolean
+            title: 这个功能有用吗？
+            answered: 2
+            average: null
+            nps: null
+            distribution:
+              - value: true
+                label: 是
+                count: 2
+              - value: false
+                label: 否
+                count: 0
+        dimensions:
+          platforms:
+            - value: windows
+              count: 2
+          app_versions:
+            - value: 1.2.0
+              count: 2
+          countries:
+            - value: CN
+              label: 中国
+              count: 2
+
+    SurveyAnswers:
+      type: object
+      description: >-
+        以题目 key 为键的答案：boolean 为布尔值，rating 为整数，single_choice 为选项 key，
+        multiple_choice 为选项 key 数组，text 为字符串。没答的题目不出现。
+      additionalProperties:
+        oneOf:
+          - type: boolean
+          - type: integer
+          - type: string
+          - type: array
+            items:
+              type: string
+      example:
+        score: 9
+        reason: 启动很快
+
+    SurveyResponseItem:
+      type: object
+      required:
+        [
+          id,
+          distinct_id,
+          answers,
+          locale,
+          app_version,
+          platform,
+          platform_version,
+          country_code,
+          country_name,
+          region_name,
+          created_at,
+        ]
+      properties:
+        id:
+          type: string
+        distinct_id:
+          type: string
+          description: 提交者的匿名标识。
+        answers:
+          $ref: "#/components/schemas/SurveyAnswers"
+        locale:
+          type: [string, "null"]
+          description: 提交时的语言（项目注册的主标签）；未提供或未注册为 null。
+        app_version:
+          type: [string, "null"]
+        platform:
+          type: [string, "null"]
+          description: 小写，取值同 Platform。
+        platform_version:
+          type: [string, "null"]
+        country_code:
+          type: [string, "null"]
+        country_name:
+          type: [string, "null"]
+        region_name:
+          type: [string, "null"]
+        created_at:
+          type: integer
+          format: int64
+          description: 提交时间。
+
+    SurveyResponseListResponse:
+      type: object
+      required: [total, data]
+      properties:
+        total:
+          type: integer
+          example: 1
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SurveyResponseItem"
+
+    PublicSurveyItem:
+      type: object
+      required: [id, key, title, description, locale, trigger, questions]
+      properties:
+        id:
+          type: string
+        key:
+          type: string
+        title:
+          type: string
+        description:
+          type: [string, "null"]
+        locale:
+          type: [string, "null"]
+          description: 返回的是哪个语言的译文；null 表示默认文案。
+        trigger:
+          $ref: "#/components/schemas/SurveyTrigger"
+        questions:
+          type: array
+          items:
+            $ref: "#/components/schemas/SurveyQuestion"
+
+    PublicSurveyListResponse:
+      type: object
+      required: [ttl_seconds, cooldown_seconds, data]
+      properties:
+        ttl_seconds:
+          type: integer
+          description: 客户端可以缓存清单的时长（秒）。
+          example: 3600
+        cooldown_seconds:
+          type: integer
+          description: 两次自动弹出之间的最短间隔（秒），0 表示不限。
+          example: 604800
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicSurveyItem"
+
+    SubmitSurveyResponseDto:
+      type: object
+      required: [distinct_id, answers]
+      properties:
+        distinct_id:
+          type: string
+          maxLength: 128
+          description: 客户端持有的匿名标识，与上报事件时用的是同一个。
+        answers:
+          $ref: "#/components/schemas/SurveyAnswers"
+        locale:
+          type: string
+          description: 展示调查时的语言。
+        app_version:
+          type: string
+          maxLength: 64
+          description: 应用自身的版本。省略时从 SDK 的 User-Agent 里取应用标识中的版本。
+        platform:
+          type: string
+          description: 也可通过 x-verhub-platform 请求头声明，优先级见平台判定规则。
+        platform_version:
+          type: string
+      example:
+        distinct_id: 9f1c2a7e-5b40-4a1d-9d3f-2c8e6b4a1f07
+        answers:
+          score: 9
+          reason: 启动很快
+        locale: zh-CN
+        app_version: 1.2.0
+
+    SubmitSurveyResponseResult:
+      type: object
+      required: [accepted]
+      properties:
+        accepted:
+          type: boolean
+          description: 是否收下。为 false 时不入库，客户端不必重试。
+      example:
+        accepted: true
 
     EventRecordItem:
       type: object

@@ -21,6 +21,8 @@ export type ProjectItem = {
   event_retention_days?: number
   event_allowlist_enabled?: boolean
   event_new_ids_per_ip_daily?: number
+  /** 同一用户两次自动弹出调查的最短间隔（天），0 表示不限。 */
+  survey_cooldown_days?: number
   /** 新文件写入的存储后端 id；null 表示使用实例默认存储。 */
   storage_backend_id?: string | null
   /** GitHub Release 附件镜像开关。 */
@@ -79,6 +81,8 @@ export type ProjectMutationInput = {
   event_retention_days?: number
   event_allowlist_enabled?: boolean
   event_new_ids_per_ip_daily?: number
+  /** 同一用户两次自动弹出调查的最短间隔（天），0 表示不限。 */
+  survey_cooldown_days?: number
   /** null 表示使用实例默认存储。 */
   storage_backend_id?: string | null
   mirror_github_assets?: boolean

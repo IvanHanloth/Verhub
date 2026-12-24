@@ -35,6 +35,8 @@ import { ProjectsPublicController } from "./projects/projects-public.controller"
 import { ProjectsController } from "./projects/projects.controller"
 import { ContentStatsController } from "./stats/content-stats.controller"
 import { RequestStatsController } from "./stats/request-stats.controller"
+import { SurveysPublicController } from "./surveys/surveys-public.controller"
+import { SurveysController } from "./surveys/surveys.controller"
 import { TermsController } from "./terms/terms.controller"
 import { TermsPublicController } from "./terms/terms-public.controller"
 import {
@@ -73,6 +75,8 @@ const CONTROLLERS = [
   ProjectsController,
   ProjectsPublicController,
   RequestStatsController,
+  SurveysController,
+  SurveysPublicController,
   TermsController,
   TermsPublicController,
   TranslationConfigController,

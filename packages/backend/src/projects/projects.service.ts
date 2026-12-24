@@ -60,6 +60,8 @@ type ProjectItem = {
   event_allowlist_enabled: boolean
   /// 单个来源地址每天能带进来的新匿名标识数，0 表示不限。
   event_new_ids_per_ip_daily: number
+  /// 同一使用者两次自动弹出调查的最短间隔（天），0 表示不限。仅管理接口返回。
+  survey_cooldown_days?: number
   /// 新文件写入的存储后端 id；null 表示使用实例默认存储。
   storage_backend_id: string | null
   /// GitHub Release 附件镜像开关。
@@ -218,6 +220,7 @@ export class ProjectsService {
           eventRetentionDays: dto.event_retention_days,
           eventAllowlistEnabled: dto.event_allowlist_enabled,
           eventNewIdsPerIpDaily: dto.event_new_ids_per_ip_daily,
+          surveyCooldownDays: dto.survey_cooldown_days,
           storageBackendId: await this.resolveStorageBackendId(dto.storage_backend_id),
           mirrorGithubAssets: dto.mirror_github_assets,
         },
@@ -282,6 +285,7 @@ export class ProjectsService {
       eventRetentionDays: dto.event_retention_days,
       eventAllowlistEnabled: dto.event_allowlist_enabled,
       eventNewIdsPerIpDaily: dto.event_new_ids_per_ip_daily,
+      surveyCooldownDays: dto.survey_cooldown_days,
       mirrorGithubAssets: dto.mirror_github_assets,
       updatedAt: nowSeconds(),
     }
@@ -434,7 +438,7 @@ export class ProjectsService {
   /**
    * 修改一个已注册的语言：主标签、同义标签、展示名，缺省字段保持原值。
    *
-   * 改主标签时本项目下该语言的译文（项目、版本、公告）在同一事务里迁到新标签——
+   * 改主标签时本项目下该语言的译文（项目、版本、公告、调查）与调查的语言定向在同一事务里迁到新标签——
    * 译文按主标签存，只改注册表会让已有译文全部失联。
    */
   async updateLocale(
@@ -489,6 +493,15 @@ export class ProjectsService {
             where: { ...from, announcement: { projectKey: canonicalKey } },
             data: to,
           })
+          await tx.surveyTranslation.updateMany({
+            where: { ...from, survey: { projectKey: canonicalKey } },
+            data: to,
+          })
+          await tx.$executeRaw`
+            UPDATE "Survey"
+            SET "locales" = array_replace("locales", ${current.locale}, ${nextLocale})
+            WHERE "projectKey" = ${canonicalKey} AND ${current.locale} = ANY("locales")
+          `
         }
         return row
       })
@@ -723,7 +736,7 @@ export class ProjectsService {
    * @param options.locale 公开端请求的语言（已归一到主标签）。译文按字段覆盖：
    *   名称与描述各自留空就回落项目自身的值。
    * @param options.localeMessage 语言偏好没命中注册表时的提示，原样放进 `locale_message`。
-   * @param options.includeTranslations 后台接口带出全部译文供编辑；公开端不带。
+   * @param options.includeTranslations 后台接口带出全部译文与仅供后台的设置；公开端不带。
    */
   private toProjectItem(
     project: {
@@ -744,6 +757,7 @@ export class ProjectsService {
       eventRetentionDays: number
       eventAllowlistEnabled: boolean
       eventNewIdsPerIpDaily: number
+      surveyCooldownDays: number
       storageBackendId: string | null
       mirrorGithubAssets: boolean
       aliases?: { alias: string }[]
@@ -790,6 +804,7 @@ export class ProjectsService {
       ...(options.localeMessage ? { locale_message: options.localeMessage } : {}),
       ...(options.includeTranslations
         ? {
+            survey_cooldown_days: project.surveyCooldownDays,
             translations: (project.translations ?? []).map((item) => ({
               locale: item.locale,
               name: item.name,

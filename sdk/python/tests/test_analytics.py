@@ -9,10 +9,15 @@ sdk/rust/src/analytics.rs。
 from __future__ import annotations
 
 import asyncio
+import json
+import threading
+import time
 from typing import Any, Dict, List
 
+import httpx
 import pytest
 
+from verhub_sdk import AsyncVerhubClient, VerhubClient
 from verhub_sdk._analytics import (
     AsyncEventQueue,
     EventQueue,
@@ -33,7 +38,7 @@ class RecordingSend:
         self.calls: List[Dict[str, Any]] = []
         self.failing = False
 
-    def __call__(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def __call__(self, payload: Dict[str, Any], project_key: Any = None) -> Dict[str, Any]:
         self.calls.append(payload)
         if self.failing:
             raise RuntimeError("network down")
@@ -95,16 +100,16 @@ def test_batch_shares_one_distinct_and_session_id() -> None:
 
 def test_device_persistence_keeps_the_identity_across_instances() -> None:
     storage = MemoryStorage()
-    first = EventQueue("test", lambda payload: None, storage=storage)
+    first = EventQueue("test", lambda *_: None, storage=storage)
     identity = first.current_distinct_id()
 
-    second = EventQueue("test", lambda payload: None, storage=storage)
+    second = EventQueue("test", lambda *_: None, storage=storage)
     assert second.current_distinct_id() == identity
 
 
 def test_persistence_none_writes_nothing_locally() -> None:
     storage = MemoryStorage()
-    queue = EventQueue("test", lambda payload: None, persistence="none", storage=storage)
+    queue = EventQueue("test", lambda *_: None, persistence="none", storage=storage)
     queue.track("a")
 
     assert storage.read("verhub.analytics.test.distinct_id") is None
@@ -147,16 +152,16 @@ def test_opt_out_drops_the_queue_and_persists_the_flag() -> None:
 
 def test_opt_out_survives_a_restart() -> None:
     storage = MemoryStorage()
-    EventQueue("test", lambda payload: None, storage=storage).opt_out()
+    EventQueue("test", lambda *_: None, storage=storage).opt_out()
 
-    restarted = EventQueue("test", lambda payload: None, storage=storage)
+    restarted = EventQueue("test", lambda *_: None, storage=storage)
     assert restarted.has_opted_out() is True
     assert restarted.active() is False
 
 
 def test_opt_in_mints_a_new_identity_instead_of_reusing_the_old_one() -> None:
     storage = MemoryStorage()
-    queue = EventQueue("test", lambda payload: None, storage=storage)
+    queue = EventQueue("test", lambda *_: None, storage=storage)
     before = queue.current_distinct_id()
 
     queue.opt_out()
@@ -211,7 +216,7 @@ def test_restart_replays_what_was_never_sent() -> None:
 
 def test_invalid_persistence_is_rejected_at_construction() -> None:
     with pytest.raises(ValueError):
-        EventQueue("test", lambda payload: None, persistence="disk")
+        EventQueue("test", lambda *_: None, persistence="disk")
 
 
 def test_async_queue_matches_the_sync_behaviour() -> None:
@@ -219,7 +224,7 @@ def test_async_queue_matches_the_sync_behaviour() -> None:
 
     calls: List[Dict[str, Any]] = []
 
-    async def send(payload: Dict[str, Any]) -> None:
+    async def send(payload: Dict[str, Any], project_key: Any) -> None:
         calls.append(payload)
 
     async def scenario() -> None:
@@ -297,11 +302,11 @@ def test_两个实例的队列互不可见():
     ns_a = analytics_namespace("https://a.example.com/api/v1", "demo")
     ns_b = analytics_namespace("https://b.example.com/api/v1", "demo")
 
-    a = EventQueue(ns_a, lambda p: sent_a.append(p), batch_size=1, storage=storage)
+    a = EventQueue(ns_a, lambda p, _: sent_a.append(p), batch_size=1, storage=storage)
     a.track("only_a")
     a.flush()
 
-    b = EventQueue(ns_b, lambda p: sent_b.append(p), batch_size=1, storage=storage)
+    b = EventQueue(ns_b, lambda p, _: sent_b.append(p), batch_size=1, storage=storage)
     b.flush()
 
     assert sent_a and sent_a[0]["events"][0]["name"] == "only_a"
@@ -321,6 +326,28 @@ def test_文件存储按命名空间分开且不残留临时文件(tmp_path):
     assert not list(tmp_path.glob("*.tmp")), "原子写完不该留下临时文件"
 
 
+def test_同一文件的多个实例并发写不丢键(tmp_path):
+    path = tmp_path / "state.json"
+    storages = [
+        FileStorage("demo", path),
+        FileStorage("demo", tmp_path / "x" / ".." / "state.json"),
+    ]
+    barrier = threading.Barrier(2)
+
+    def run(index):
+        barrier.wait(5)
+        for i in range(50):
+            storages[index].write(f"{index}-{i}", str(i))
+
+    threads = [threading.Thread(target=run, args=(index,)) for index in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    assert len(json.loads(path.read_text(encoding="utf-8"))) == 100
+
+
 def test_默认状态路径按命名空间分文件():
     p1 = _default_state_path("8e08b085-demo")
     p2 = _default_state_path("8e08b085-other")
@@ -333,3 +360,262 @@ def test_文件名清洗掉路径分隔符():
     assert "/" not in _file_safe("abc-a/b")
     assert "\\" not in _file_safe("abc-a\b")
     assert _file_safe("abc-a/b") == "abc-a_b"
+
+
+# ---- 换绑项目：事件只发往入队时绑定的项目 ----
+
+
+class ProjectBackend:
+    """记录每条事件发到了哪个项目，形如 ``first:a``。"""
+
+    def __init__(self) -> None:
+        self.log: List[str] = []
+        self.on_request: Any = None
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        project = request.url.path.split("/")[-2]
+        for event in json.loads(request.content)["events"]:
+            assert "project_key" not in event
+            self.log.append(f"{project}:{event['name']}")
+        if self.on_request is not None:
+            self.on_request()
+        return httpx.Response(202, json={})
+
+    def client(self, project_key: Any = "first", **analytics: Any) -> VerhubClient:
+        """:return: 接到本后端上的同步客户端"""
+        return VerhubClient(
+            "https://example.com/api/v1",
+            project_key,
+            retries=0,
+            http_client=httpx.Client(transport=httpx.MockTransport(self)),
+            analytics={"storage": MemoryStorage(), "flush_interval": 0.02, **analytics},
+        )
+
+
+SHARED: Dict[str, Any] = {"namespace": "shared"}
+
+
+@pytest.mark.parametrize("analytics", [{}, {"persistence": "session", "storage": None}, SHARED])
+def test_换绑后旧项目的定时发送不发往新项目(analytics: Dict[str, Any]) -> None:
+    backend = ProjectBackend()
+    client = backend.client(**analytics)
+    client.public.track("a")
+    client.set_project_key("second")
+    time.sleep(0.08)
+    assert backend.log == []
+    client.public.track("b")
+    client.public.flush()
+    assert backend.log == ["second:b"]
+
+    client.set_project_key("FIRST")
+    time.sleep(0.08)
+    client.public.flush()
+    assert backend.log == ["second:b", "FIRST:a"]
+
+
+@pytest.mark.parametrize("analytics", [{}, SHARED])
+def test_发送途中换绑时剩下的批次留给原项目(analytics: Dict[str, Any]) -> None:
+    backend = ProjectBackend()
+    client = backend.client(batch_size=2, flush_interval=60.0, **analytics)
+    client.public.track("a1")
+    client._http.analytics._batch_size = 9
+    client.public.track("a2")
+    client.public.track("a3")
+    client._http.analytics._batch_size = 2
+
+    def switch() -> None:
+        backend.on_request = None
+        client.set_project_key("second")
+
+    backend.on_request = switch
+    client.public.flush()
+    assert backend.log == ["first:a1", "first:a2"]
+    client.public.track("b")
+    client.public.flush()
+    client.set_project_key("first")
+    client.public.flush()
+    assert backend.log[2:] == ["second:b", "first:a3"]
+
+
+def test_共用命名空间时重启后也只补发当前项目的事件() -> None:
+    options = {"storage": MemoryStorage(), "flush_interval": 60.0, **SHARED}
+    first = ProjectBackend()
+    first.client(**options).public.track("a")
+
+    second = ProjectBackend()
+    client = second.client("second", **options)
+    client.public.track("b")
+    client.public.flush()
+    assert second.log == ["second:b"]
+
+    first.client(**options).public.flush()
+    assert first.log == ["first:a"]
+
+
+def test_绑定项目之前的事件发往最先绑定的项目() -> None:
+    backend = ProjectBackend()
+    client = backend.client(None)
+    client.public.track("early")
+    client.set_project_key("first")
+    time.sleep(0.08)
+    assert backend.log == ["first:early"]
+
+
+def test_换绑回来需重新同意且退出仍有效() -> None:
+    backend = ProjectBackend()
+    client = backend.client(require_consent=True)
+    client.public.grant_consent()
+    client.public.track("a")
+    client.set_project_key("second")
+    client.set_project_key("first")
+    client.public.track("dropped")
+    client.public.flush()
+    assert backend.log == []
+    client.public.grant_consent()
+    client.public.flush()
+    assert backend.log == ["first:a"]
+
+    for persistence in ("device", "session", "none"):
+        other = backend.client(persistence=persistence)
+        other.public.opt_out()
+        other.set_project_key("second")
+        other.set_project_key("first")
+        assert other.public.has_opted_out()
+
+
+@pytest.mark.parametrize("analytics", [{}, SHARED])
+def test_async_换绑后旧事件留给原项目(analytics: Dict[str, Any]) -> None:
+    async def scenario() -> None:
+        backend = ProjectBackend()
+        client = AsyncVerhubClient(
+            "https://example.com/api/v1",
+            "first",
+            retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(backend)),
+            analytics={"storage": MemoryStorage(), "flush_interval": 0.02, **analytics},
+        )
+        async with client:
+            await client.public.track("a")
+            client.set_project_key("second")
+            await asyncio.sleep(0.08)
+            assert backend.log == []
+            client.set_project_key("first")
+            await asyncio.sleep(0.08)
+            assert backend.log == ["first:a"]
+
+    asyncio.run(scenario())
+
+
+def test_换绑回来时并入其他进程存下的事件与新标识() -> None:
+    options = {"storage": MemoryStorage(), "flush_interval": 60.0}
+    backend = ProjectBackend()
+    client = backend.client(**options)
+    client.public.track("a")
+    old = client.public.distinct_id
+    client.set_project_key("second")
+
+    other = backend.client(**options)
+    other.public.reset_identity()
+    other.public.track("elsewhere")
+
+    client.set_project_key("first")
+    assert client.public.distinct_id == other.public.distinct_id != old
+    client.public.flush()
+    assert backend.log == ["first:a", "first:elsewhere"]
+
+
+def test_换绑回来重新同意后自动补发() -> None:
+    backend = ProjectBackend()
+    client = backend.client(require_consent=True)
+    client.public.grant_consent()
+    client.public.track("a")
+    client.set_project_key("second")
+    client.set_project_key("first")
+    client.public.grant_consent()
+    time.sleep(0.08)
+    assert backend.log == ["first:a"]
+
+
+def test_反复绑定同一项目不推迟定时发送() -> None:
+    backend = ProjectBackend()
+    client = backend.client(flush_interval=0.1)
+    client.public.track("a")
+    for _ in range(12):
+        client.set_project_key("first")
+        time.sleep(0.03)
+    assert backend.log == ["first:a"]
+
+
+def test_旧版留在默认命名空间里的事件不发往新项目() -> None:
+    storage = MemoryStorage()
+    prefix = f"verhub.analytics.{analytics_namespace('https://example.com/api/v1', 'first')}."
+    legacy = [{"event_id": "e", "name": "legacy", "occurred_at": 1}]
+    storage.write(prefix + "queue", json.dumps(legacy))
+    backend = ProjectBackend()
+    client = backend.client(storage=storage)
+    client.public.track("a")
+    client.set_project_key("second")
+    client.public.flush()
+    time.sleep(0.08)
+    assert backend.log == []
+
+
+def test_async_在事件循环外换绑() -> None:
+    def make(backend: ProjectBackend, project_key: Any) -> AsyncVerhubClient:
+        return AsyncVerhubClient(
+            "https://example.com/api/v1",
+            project_key,
+            retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(backend)),
+            analytics={"storage": MemoryStorage(), "flush_interval": 0.02},
+        )
+
+    backend = ProjectBackend()
+    loop = asyncio.new_event_loop()
+    client = make(backend, None)
+    loop.run_until_complete(client.public.track("a"))
+    client.set_project_key("first")
+    loop.run_until_complete(asyncio.sleep(0.08))
+    assert backend.log == ["first:a"]
+
+    # 循环已关闭而定时任务没收尾时，换绑不抛错。
+    loop.run_until_complete(client.public.track("b"))
+    loop.close()
+    client.set_project_key("second")
+    assert client.project_key == "second"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_require_consent重启后再次同意仍会补发(asynchronous: bool) -> None:
+    options = {"storage": MemoryStorage(), "require_consent": True, "flush_interval": 60.0}
+    backend = ProjectBackend()
+    first = backend.client(**options)
+    first.public.grant_consent()
+    first.public.track("last_run")
+
+    if not asynchronous:
+        client = backend.client(**options)
+        client.public.track("dropped")
+        client.public.grant_consent()
+        client.public.grant_consent()
+        client.public.track("now")
+        client.public.flush()
+    else:
+
+        async def scenario() -> None:
+            client = AsyncVerhubClient(
+                "https://example.com/api/v1",
+                "first",
+                retries=0,
+                http_client=httpx.AsyncClient(transport=httpx.MockTransport(backend)),
+                analytics=options,
+            )
+            async with client:
+                await client.public.track("dropped")
+                client.public.grant_consent()
+                client.public.grant_consent()
+                await client.public.track("now")
+                await client.public.flush()
+
+        asyncio.run(scenario())
+    assert backend.log == ["first:last_run", "first:now"]

@@ -44,6 +44,11 @@ from .models import (
     ProjectLocaleListResponse,
     ProjectStatistics,
     RetentionResponse,
+    SurveyItem,
+    SurveyListResponse,
+    SurveyQuestion,
+    SurveyResponseListResponse,
+    SurveyResults,
     TermsDocumentConfigListResponse,
     TermsDocumentConfigView,
     TermsDocumentSlug,
@@ -120,6 +125,7 @@ class AdminApi:
         event_retention_days: Any = UNSET,
         event_allowlist_enabled: Any = UNSET,
         event_new_ids_per_ip_daily: Any = UNSET,
+        survey_cooldown_days: Any = UNSET,
         translations: Any = UNSET,
     ) -> ProjectItem:
         """
@@ -142,6 +148,8 @@ class AdminApi:
         :param event_retention_days: 事件明细保留天数，1..365，默认 90
         :param event_allowlist_enabled: 事件名白名单，开启后只接受已登记的事件名，默认 false
         :param event_new_ids_per_ip_daily: 单个来源地址每天的新匿名标识数，0 表示不限，默认 200
+        :param survey_cooldown_days: 同一使用者两次自动弹出调查的最小间隔（天），0..365，
+            0 表示不限，默认 7
         :param translations: 项目名称与描述的译文（ProjectTranslation 列表）。传了即整体
             替换全部译文，空列表即清空；语言必须先在项目里注册，否则整个请求 400
         :return: 创建出的项目
@@ -172,6 +180,7 @@ class AdminApi:
                     "event_retention_days": event_retention_days,
                     "event_allowlist_enabled": event_allowlist_enabled,
                     "event_new_ids_per_ip_daily": event_new_ids_per_ip_daily,
+                    "survey_cooldown_days": survey_cooldown_days,
                     "translations": translations,
                 }
             ),
@@ -209,6 +218,7 @@ class AdminApi:
         event_retention_days: Any = UNSET,
         event_allowlist_enabled: Any = UNSET,
         event_new_ids_per_ip_daily: Any = UNSET,
+        survey_cooldown_days: Any = UNSET,
         translations: Any = UNSET,
     ) -> ProjectItem:
         """
@@ -232,6 +242,7 @@ class AdminApi:
         :param event_retention_days: 事件明细保留天数，1..365
         :param event_allowlist_enabled: 事件名白名单，开启后只接受已登记的事件名
         :param event_new_ids_per_ip_daily: 单个来源地址每天的新匿名标识数，0 表示不限
+        :param survey_cooldown_days: 同一使用者两次自动弹出调查的最小间隔（天），0..365，0 表示不限
         :param translations: 项目译文。传了即整体替换全部译文，空列表即清空；不传则不动
         :return: 更新后的项目
         """
@@ -262,6 +273,7 @@ class AdminApi:
                     "event_retention_days": event_retention_days,
                     "event_allowlist_enabled": event_allowlist_enabled,
                     "event_new_ids_per_ip_daily": event_new_ids_per_ip_daily,
+                    "survey_cooldown_days": survey_cooldown_days,
                     "translations": translations,
                 }
             ),
@@ -825,6 +837,286 @@ class AdminApi:
         :return: 公告总数与置顶数
         """
         return self._http.request("GET", "/admin/announcements/statistics", auth=True)
+
+    # ---- 快速调查 ----
+
+    def list_surveys(
+        self,
+        *,
+        status: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> SurveyListResponse:
+        """
+        :param status: 只看该状态，``draft`` / ``active`` / ``paused`` / ``ended``
+        :param search: 按标题或 key 搜索
+        :param limit: 分页大小，1..100，默认 20
+        :param offset: 分页偏移，默认 0
+        :return: 调查列表，按创建时间倒序
+        """
+        return self._http.request(
+            "GET",
+            "/admin/projects/{projectKey}/surveys",
+            path_params={"projectKey": self._http.require_project_key()},
+            query={"status": status, "search": search, "limit": limit, "offset": offset},
+            auth=True,
+        )
+
+    def get_survey(self, survey_id: str) -> SurveyItem:
+        """
+        :param survey_id: 调查 id
+        :return: 调查详情
+        """
+        return self._http.request(
+            "GET",
+            "/admin/projects/{projectKey}/surveys/{id}",
+            path_params={"projectKey": self._http.require_project_key(), "id": survey_id},
+            auth=True,
+        )
+
+    def create_survey(
+        self,
+        *,
+        key: str,
+        title: str,
+        questions: List[SurveyQuestion],
+        description: Any = UNSET,
+        status: Any = UNSET,
+        trigger: Any = UNSET,
+        platforms: Any = UNSET,
+        min_comparable_version: Any = UNSET,
+        max_comparable_version: Any = UNSET,
+        locales: Any = UNSET,
+        countries: Any = UNSET,
+        sample_percent: Any = UNSET,
+        max_responses: Any = UNSET,
+        starts_at: Any = UNSET,
+        ends_at: Any = UNSET,
+        translations: Any = UNSET,
+    ) -> SurveyItem:
+        """
+        :param key: 调查标识，项目内唯一；小写字母、数字、下划线与连字符，最长 64
+        :param title: 标题
+        :param questions: 题目（SurveyQuestion 列表），1 到 3 题
+        :param description: 说明
+        :param status: 状态，``draft``（默认）或 ``active``
+        :param trigger: 触发方式（SurveyTrigger），默认 ``manual``
+        :param platforms: 投放平台，空列表表示不限
+        :param min_comparable_version: 投放版本范围下界（含）
+        :param max_comparable_version: 投放版本范围上界（含）
+        :param locales: 投放语言，须已在项目里注册；空列表表示不限
+        :param countries: 投放国家，ISO 3166-1 alpha-2；空列表表示不限
+        :param sample_percent: 采样比例，1..100
+        :param max_responses: 答卷数上限，达到后自动结束；``None`` 表示不限
+        :param starts_at: 开始时间（Unix 秒）
+        :param ends_at: 结束时间（Unix 秒），须晚于 ``starts_at``
+        :param translations: 译文（SurveyTranslation 列表）。传了即整体替换，空列表即清空
+        :return: 创建出的调查
+        """
+        return self._http.request(
+            "POST",
+            "/admin/projects/{projectKey}/surveys",
+            path_params={"projectKey": self._http.require_project_key()},
+            body=compact(
+                {
+                    "key": key,
+                    "title": title,
+                    "questions": questions,
+                    "description": description,
+                    "status": status,
+                    "trigger": trigger,
+                    "platforms": platforms,
+                    "min_comparable_version": min_comparable_version,
+                    "max_comparable_version": max_comparable_version,
+                    "locales": locales,
+                    "countries": countries,
+                    "sample_percent": sample_percent,
+                    "max_responses": max_responses,
+                    "starts_at": starts_at,
+                    "ends_at": ends_at,
+                    "translations": translations,
+                }
+            ),
+            auth=True,
+        )
+
+    def update_survey(
+        self,
+        survey_id: str,
+        *,
+        key: Any = UNSET,
+        title: Any = UNSET,
+        questions: Any = UNSET,
+        description: Any = UNSET,
+        status: Any = UNSET,
+        trigger: Any = UNSET,
+        platforms: Any = UNSET,
+        min_comparable_version: Any = UNSET,
+        max_comparable_version: Any = UNSET,
+        locales: Any = UNSET,
+        countries: Any = UNSET,
+        sample_percent: Any = UNSET,
+        max_responses: Any = UNSET,
+        starts_at: Any = UNSET,
+        ends_at: Any = UNSET,
+        translations: Any = UNSET,
+    ) -> SurveyItem:
+        """
+        更新调查，没传的字段保持原值，可空字段传 ``None`` 清空。
+
+        发布过的调查题目只能改文案；要改题型、选项或增删题目，先
+        :meth:`duplicate_survey` 再改新调查。
+
+        :param survey_id: 调查 id
+        :param key: 调查标识
+        :param title: 标题
+        :param questions: 题目（SurveyQuestion 列表），传了即整体替换
+        :param description: 说明
+        :param status: 状态，``active`` 发布或恢复，``paused`` 暂停，``ended`` 结束
+        :param trigger: 触发方式（SurveyTrigger），传了即整体替换
+        :param platforms: 投放平台，空列表表示不限
+        :param min_comparable_version: 投放版本范围下界（含）
+        :param max_comparable_version: 投放版本范围上界（含）
+        :param locales: 投放语言，须已在项目里注册；空列表表示不限
+        :param countries: 投放国家，ISO 3166-1 alpha-2；空列表表示不限
+        :param sample_percent: 采样比例，1..100
+        :param max_responses: 答卷数上限，达到后自动结束；``None`` 表示不限
+        :param starts_at: 开始时间（Unix 秒）
+        :param ends_at: 结束时间（Unix 秒），须晚于 ``starts_at``
+        :param translations: 译文（SurveyTranslation 列表）。传了即整体替换，空列表即清空
+        :return: 更新后的调查
+        """
+        return self._http.request(
+            "PATCH",
+            "/admin/projects/{projectKey}/surveys/{id}",
+            path_params={"projectKey": self._http.require_project_key(), "id": survey_id},
+            body=compact(
+                {
+                    "key": key,
+                    "title": title,
+                    "questions": questions,
+                    "description": description,
+                    "status": status,
+                    "trigger": trigger,
+                    "platforms": platforms,
+                    "min_comparable_version": min_comparable_version,
+                    "max_comparable_version": max_comparable_version,
+                    "locales": locales,
+                    "countries": countries,
+                    "sample_percent": sample_percent,
+                    "max_responses": max_responses,
+                    "starts_at": starts_at,
+                    "ends_at": ends_at,
+                    "translations": translations,
+                }
+            ),
+            auth=True,
+        )
+
+    def delete_survey(self, survey_id: str) -> DeleteSuccessResponse:
+        """
+        删除调查，连同全部答卷。
+
+        :param survey_id: 调查 id
+        :return: 删除结果
+        """
+        return self._http.request(
+            "DELETE",
+            "/admin/projects/{projectKey}/surveys/{id}",
+            path_params={"projectKey": self._http.require_project_key(), "id": survey_id},
+            auth=True,
+        )
+
+    def duplicate_survey(self, survey_id: str) -> SurveyItem:
+        """
+        复制成一份新草稿，题目、译文、触发与投放条件一并复制，答卷不复制。
+
+        :param survey_id: 调查 id
+        :return: 新建的草稿
+        """
+        return self._http.request(
+            "POST",
+            "/admin/projects/{projectKey}/surveys/{id}/duplicate",
+            path_params={"projectKey": self._http.require_project_key(), "id": survey_id},
+            auth=True,
+        )
+
+    def get_survey_results(
+        self,
+        survey_id: str,
+        *,
+        platform: Any = UNSET,
+        app_version: Any = UNSET,
+        country_code: Any = UNSET,
+        start_time: Any = UNSET,
+        end_time: Any = UNSET,
+    ) -> SurveyResults:
+        """
+        :param survey_id: 调查 id
+        :param platform: 只看该平台
+        :param app_version: 只看该应用版本
+        :param country_code: 只看该国家，ISO 3166-1 alpha-2
+        :param start_time: 提交时间下界（Unix 秒）
+        :param end_time: 提交时间上界（Unix 秒）
+        :return: 展示、关闭与答卷数，以及各题分布
+        """
+        return self._http.request(
+            "GET",
+            "/admin/projects/{projectKey}/surveys/{id}/results",
+            path_params={"projectKey": self._http.require_project_key(), "id": survey_id},
+            query=compact(
+                {
+                    "platform": platform,
+                    "app_version": app_version,
+                    "country_code": country_code,
+                    "start_time": start_time,
+                    "end_time": end_time,
+                }
+            ),
+            auth=True,
+        )
+
+    def list_survey_responses(
+        self,
+        survey_id: str,
+        *,
+        platform: Any = UNSET,
+        app_version: Any = UNSET,
+        country_code: Any = UNSET,
+        start_time: Any = UNSET,
+        end_time: Any = UNSET,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+    ) -> SurveyResponseListResponse:
+        """
+        :param survey_id: 调查 id
+        :param platform: 只看该平台
+        :param app_version: 只看该应用版本
+        :param country_code: 只看该国家，ISO 3166-1 alpha-2
+        :param start_time: 提交时间下界（Unix 秒）
+        :param end_time: 提交时间上界（Unix 秒）
+        :param limit: 分页大小，1..100，默认 20
+        :param offset: 分页偏移，默认 0
+        :return: 答卷明细，按提交时间倒序
+        """
+        return self._http.request(
+            "GET",
+            "/admin/projects/{projectKey}/surveys/{id}/responses",
+            path_params={"projectKey": self._http.require_project_key(), "id": survey_id},
+            query=compact(
+                {
+                    "platform": platform,
+                    "app_version": app_version,
+                    "country_code": country_code,
+                    "start_time": start_time,
+                    "end_time": end_time,
+                    "limit": limit,
+                    "offset": offset,
+                }
+            ),
+            auth=True,
+        )
 
     # ---- 反馈 ----
 
@@ -1608,7 +1900,7 @@ class AdminApi:
 
     def delete_event_subject(self, distinct_id: str) -> EventSubjectDeleteResponse:
         """
-        代最终用户删除其全部事件明细（GDPR Art.17）。小时汇总不在删除范围内。
+        代最终用户删除其全部事件明细与调查答卷（GDPR Art.17）。小时汇总不在删除范围内。
 
         :param distinct_id: 要删除的匿名标识
         :return: 删除结果

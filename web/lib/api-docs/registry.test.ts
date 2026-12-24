@@ -92,7 +92,7 @@ describe("api endpoint docs registry", () => {
     const docs = listApiEndpointDocs()
 
     expect(docs.filter((item) => item.visibility === "public").map((item) => item.module)).toEqual(
-      Array(16).fill("Public"),
+      Array(18).fill("Public"),
     )
     expect(docs.filter((item) => item.visibility === "webhook").map((item) => item.module)).toEqual(
       ["Webhooks", "GitHubApp"],

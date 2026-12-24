@@ -23,6 +23,7 @@ import { ProjectGithubIntegrationController } from "../../github-app/project-git
 import { LogsController } from "../../logs/logs.controller"
 import { ProjectsController } from "../../projects/projects.controller"
 import { RequestStatsController } from "../../stats/request-stats.controller"
+import { SurveysController } from "../../surveys/surveys.controller"
 import { VersionsController } from "../../versions/versions.controller"
 import { VersionsCompatController } from "../../versions/versions-compat.controller"
 import { VersionsStatsController } from "../../versions/versions-stats.controller"
@@ -44,6 +45,7 @@ const CONTROLLERS = [
   ProjectGithubIntegrationController,
   ProjectsController,
   RequestStatsController,
+  SurveysController,
   VersionsController,
   VersionsCompatController,
   VersionsStatsController,

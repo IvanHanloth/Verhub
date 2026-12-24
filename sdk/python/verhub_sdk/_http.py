@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
 import sys
+import threading
 import time
 import warnings
 from datetime import datetime, timezone
-from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional, Tuple, Union
 from urllib.parse import quote, urlencode
 
 import httpx
 
 from ._analytics import AsyncEventQueue, EventQueue, analytics_namespace
+from ._surveys import AsyncSurveys, SyncSurveys
 from ._unset import UNSET, UnsetType
 from ._version import VERHUB_SDK_VERSION
 from .errors import VerhubApiError, VerhubAuthError, VerhubConnectionError, VerhubError
@@ -324,6 +327,10 @@ class BaseHttpClient:
 
         self.analytics_options = dict(analytics or {})
         self._analytics: Any = None
+        #: 用过的全部事件队列，按命名空间索引。
+        self._queues: Dict[str, Any] = {}
+        self._surveys: Any = None
+        self._surveys_lock = threading.Lock()
 
     def _analytics_namespace(self) -> str:
         """本地状态的命名空间。显式配置优先，否则由实例地址与项目算出。"""
@@ -335,35 +342,55 @@ class BaseHttpClient:
     @property
     def analytics(self) -> Any:
         """
-        事件队列，首次访问时才建，命名空间变化时丢弃重建。
+        当前项目的事件队列，首次访问时才建，每个命名空间一个。
 
-        旧命名空间攒下的事件留在它自己的文件里，下次绑定回去时补发。
+        换绑后旧项目的事件留在原处，绑定回去时补发。
         """
         namespace = self._analytics_namespace()
-        if self._analytics is not None and self._analytics.namespace != namespace:
-            logger.debug("verhub: 绑定项目已变，按新命名空间重建事件队列")
-            self._analytics = None
-        if self._analytics is None:
-            self._analytics = self._create_analytics(namespace)
-        return self._analytics
+        queue = self._analytics
+        if queue is None or queue.namespace != namespace:
+            queue = self._queues.get(namespace)
+            if queue is None:
+                queue = self._queues[namespace] = self._create_analytics(namespace)
+            else:
+                queue.resume()
+            self._analytics = queue
+        return queue
+
+    @property
+    def surveys(self) -> Any:
+        """快速调查的后台状态，首次访问时才建。"""
+        with self._surveys_lock:
+            if self._surveys is None:
+                self._surveys = self._create_surveys()
+            return self._surveys
+
+    def _create_surveys(self) -> Any:
+        """由子类给出同步或异步的调查实现。"""
+        raise NotImplementedError
 
     def _queue_options(self) -> Dict[str, Any]:
         """队列构造参数。``namespace`` 是命名空间的来源而不是队列的字段，要摘出去。"""
-        return {k: v for k, v in self.analytics_options.items() if k != "namespace"}
+        options = {k: v for k, v in self.analytics_options.items() if k != "namespace"}
+        shared = bool(self.analytics_options.get("namespace"))
+        return {**options, "project_key": lambda: self.project_key, "shared": shared}
 
     def _create_analytics(self, namespace: str) -> Any:
         """由子类给出同步或异步的队列实现。"""
         raise NotImplementedError
 
-    def _send_events(self, payload: Mapping[str, Any]) -> Any:
-        """队列的发送函数。同步下直接返回结果，异步下返回协程。"""
+    def _send_events(self, payload: Mapping[str, Any], project_key: Optional[str] = None) -> Any:
+        """
+        队列的发送函数。同步下直接返回结果，异步下返回协程。
+
+        :param payload: 一批事件
+        :param project_key: 发往的项目；省略则用当前绑定的项目
+        """
         return self.request(
             "POST",
             "/public/{projectKey}/events",
-            path_params={"projectKey": self.require_project_key()},
-            body=(
-                {**payload, "app_version": self.app_version} if self.app_version else payload
-            ),
+            path_params={"projectKey": project_key or self.require_project_key()},
+            body=({**payload, "app_version": self.app_version} if self.app_version else payload),
         )
 
     def set_token(self, token: str) -> None:
@@ -381,6 +408,10 @@ class BaseHttpClient:
         :param project_key: 新的绑定项目标识
         """
         self.project_key = project_key
+        if self._analytics is not None:
+            self.analytics.refresh()
+        if self._surveys is not None:
+            self._surveys.rebind()
 
     def set_platform(self, platform: Optional[str]) -> None:
         """
@@ -648,6 +679,9 @@ class SyncHttpClient(BaseHttpClient):
     def _create_analytics(self, namespace: str) -> EventQueue:
         return EventQueue(namespace, self._send_events, **self._queue_options())
 
+    def _create_surveys(self) -> SyncSurveys:
+        return SyncSurveys(self)
+
     def request(
         self,
         method: str,
@@ -691,6 +725,23 @@ class SyncHttpClient(BaseHttpClient):
 
             time.sleep(delay)
             attempt += 1
+
+    def request_then(
+        self, done: Callable[[], None], guard: Optional[Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        """
+        发起请求，成功后执行 ``done``。
+
+        :param done: 请求成功后的回调
+        :param guard: 包住请求与 ``done`` 的上下文管理器，可为 ``None``
+        :param args: 同 :meth:`request`
+        :param kwargs: 同 :meth:`request`
+        :return: 已解析的响应体
+        """
+        with guard or contextlib.nullcontext():
+            result = self.request(*args, **kwargs)
+            done()
+            return result
 
     def close(self) -> None:
         """关闭 SDK 自建的连接池；调用方自带的 ``httpx.Client`` 不动。"""
@@ -738,6 +789,9 @@ class AsyncHttpClient(BaseHttpClient):
 
     def _create_analytics(self, namespace: str) -> AsyncEventQueue:
         return AsyncEventQueue(namespace, self._send_events, **self._queue_options())
+
+    def _create_surveys(self) -> AsyncSurveys:
+        return AsyncSurveys(self)
 
     def request(
         self,
@@ -792,6 +846,33 @@ class AsyncHttpClient(BaseHttpClient):
 
             await asyncio.sleep(delay)
             attempt += 1
+
+    def request_then(
+        self, done: Callable[[], None], guard: Optional[Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        """
+        备好请求并返回协程，请求成功后执行 ``done``。
+
+        :param done: 请求成功后的回调
+        :param guard: 包住请求与 ``done`` 的异步上下文管理器，可为 ``None``
+        :param args: 同 :meth:`request`
+        :param kwargs: 同 :meth:`request`
+        :return: 协程，await 后得到已解析的响应体
+        """
+        pending = self.request(*args, **kwargs)
+
+        async def finish() -> Any:
+            result = await pending
+            done()
+            return result
+
+        async def run() -> Any:
+            if guard is None:
+                return await finish()
+            async with guard:
+                return await finish()
+
+        return run()
 
     async def aclose(self) -> None:
         """关闭 SDK 自建的连接池；调用方自带的 ``httpx.AsyncClient`` 不动。"""

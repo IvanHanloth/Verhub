@@ -25,6 +25,7 @@ export type OpenApiSchema = {
   maxLength?: number
   minItems?: number
   maxItems?: number
+  maxProperties?: number
   pattern?: string
   additionalProperties?: boolean | OpenApiSchema
 }

@@ -278,6 +278,29 @@ describe("ProjectsDashboard", () => {
     expect(mockedCreateProject).not.toHaveBeenCalled()
   })
 
+  it("调查间隔默认 7 天，可改成 0", async () => {
+    const user = userEvent.setup()
+    window.localStorage.setItem("verhub-admin-token", "valid-token")
+    mockedListProjects.mockResolvedValue({ total: 0, data: [] })
+    render(React.createElement(ProjectsDashboard))
+
+    await user.click(await screen.findByRole("button", { name: "新增项目" }))
+    const dialog = await screen.findByRole("dialog")
+    await user.type(within(dialog).getByPlaceholderText("例如：verhub-admin"), "demo")
+    await user.type(within(dialog).getByPlaceholderText("输入面向管理员展示的名称"), "Demo")
+
+    const input = within(dialog).getByLabelText(/^调查间隔（天）/)
+    expect(input).toHaveValue(7)
+    expect(input).toHaveAttribute("max", "365")
+
+    await user.clear(input)
+    await user.type(input, "0")
+    await user.click(within(dialog).getByRole("button", { name: "创建项目" }))
+
+    await waitFor(() => expect(mockedCreateProject).toHaveBeenCalled())
+    expect(mockedCreateProject.mock.calls[0]?.[1]).toMatchObject({ survey_cooldown_days: 0 })
+  })
+
   it("sends null for optional range fields when clearing values during edit", async () => {
     const user = userEvent.setup()
     window.localStorage.setItem("verhub-admin-token", "valid-token")

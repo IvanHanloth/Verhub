@@ -17,6 +17,7 @@ import {
 
 import { LOCALE_PATTERN, MAX_LOCALE_LENGTH, NormalizeLocale } from "../../common/locale"
 import { MAX_EVENT_NEW_IDS_PER_IP_DAILY } from "../../events/event-config"
+import { MAX_SURVEY_COOLDOWN_DAYS } from "../../surveys/survey-config"
 import {
   MAX_EVENT_RETENTION_DAYS,
   MAX_STATS_RETENTION_DAYS,
@@ -169,6 +170,14 @@ export class CreateProjectDto {
   @Min(0)
   @Max(MAX_EVENT_NEW_IDS_PER_IP_DAILY)
   event_new_ids_per_ip_daily?: number
+
+  /** 同一使用者两次自动弹出调查的最短间隔（天），0 表示不限，默认 7。 */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => (value === undefined ? undefined : Number(value)))
+  @IsInt()
+  @Min(0)
+  @Max(MAX_SURVEY_COOLDOWN_DAYS)
+  survey_cooldown_days?: number
 
   @NullableStringTransform()
   @ValidateIf((_object, value) => value !== null && value !== undefined)

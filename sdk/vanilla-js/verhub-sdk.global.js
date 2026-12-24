@@ -406,7 +406,20 @@ class HttpClient {
    * @param {string} projectKey 新的绑定项目标识
    */
   setProjectKey(projectKey) {
+    const changed = projectKey !== this.projectKey
     this.projectKey = projectKey
+    if (changed && this.projectKeyListener) {
+      this.projectKeyListener()
+    }
+  }
+
+  /**
+   * 登记换绑项目后的回调，后登记的覆盖先登记的。
+   *
+   * @param {() => void} listener 绑定的项目真正变化后调用
+   */
+  onProjectKeyChange(listener) {
+    this.projectKeyListener = listener
   }
 
   /**
@@ -648,7 +661,7 @@ class HttpClient {
 /**
  * 事件采集的本地状态：匿名标识、退出标记与待发送队列。
  *
- * 这是整个 SDK 里唯一会在设备上写入数据的部分；改动这里要同步更新
+ * 事件采集与快速调查都经由这里在设备上写入数据，SDK 的其余部分不写；改动这里要同步更新
  * 《SDK 合规性文档》。
  */
 
@@ -818,18 +831,31 @@ function detectDoNotTrack() {
 }
 
 /**
+ * 用于比较的项目标识，与服务端一样忽略首尾空白与大小写；为空时为 undefined。
+ *
+ * @param {string | undefined} projectKey 项目标识
+ * @returns {string | undefined}
+ */
+function comparableKey(projectKey) {
+  return (projectKey && projectKey.trim().toLowerCase()) || undefined
+}
+
+/**
  * 事件队列：攒批入队，满一批或到间隔时发送，失败按指数退避重试。
  *
- * 每条事件带 event_id 幂等键，重发不会在服务端产生重复。
+ * 每条事件带 event_id 幂等键，重发不会在服务端产生重复。事件只发往入队时绑定的
+ * 项目；当前绑定的是别的项目时留在队列里。
  */
 class EventQueue {
   /**
    * @param {string} namespace 本地状态的命名空间，由 analyticsNamespace() 算出
-   * @param {(payload: object) => Promise<unknown>} send 实际发送函数
+   * @param {(payload: object, projectKey?: string) => Promise<unknown>} send 实际发送函数，
+   *   `projectKey` 是这批事件要发往的项目
    * @param {object} [options] 采集配置
-   * @param {((payload: object) => boolean) | null} [beacon] 页面卸载时的兜底发送函数
+   * @param {((payload: object, projectKey?: string) => boolean) | null} [beacon] 页面卸载时的兜底发送函数
+   * @param {() => string | undefined} [projectKey] 取当前绑定的项目
    */
-  constructor(namespace, send, options = {}, beacon = null) {
+  constructor(namespace, send, options = {}, beacon = null, projectKey = () => undefined) {
     const persistence = options.persistence || "device"
     const resolved = options.namespace || namespace
     this.options = {
@@ -849,13 +875,17 @@ class EventQueue {
             ? memoryStorage()
             : nullStorage()),
     }
-    /** 本地状态的命名空间。调用方据此判断绑定项目变化后要不要重建队列。 */
+    /** 本地状态的命名空间。调用方据此判断绑定项目变化后要不要换队列。 */
     this.namespace = resolved
     this.keyPrefix = `verhub.analytics.${resolved}.`
     this.send = send
     this.beacon = beacon
+    this.projectKey = projectKey
+    /** 命名空间由调用方显式指定，可能由多个项目共用。 */
+    this.shared = Boolean(options.namespace)
     this.unloadHooked = false
 
+    /** 待发事件。`project_key` 是入队时绑定的项目，只用来判断归属，不随事件上报。 */
     this.queue = []
     this.distinctId = null
     this.sessionId = null
@@ -894,31 +924,70 @@ class EventQueue {
   }
 
   /**
-   * 用 sendBeacon 把整个队列同步送出去，仅浏览器可用。
+   * 用 sendBeacon 把当前项目的事件同步送出去，仅浏览器可用。
    *
    * 按 batchSize 分批；浏览器拒收时剩余事件留在队列里，等下次打开页面补发。
    */
   flushBeacon() {
-    if (!this.beacon || !this.active() || this.queue.length === 0) {
+    if (!this.beacon || !this.active()) {
       return
     }
-    const distinctId = this.identity()
-    if (!distinctId) {
-      return
-    }
-
-    while (this.queue.length > 0) {
-      const batch = this.queue.slice(0, this.options.batchSize)
-      const payload = { distinct_id: distinctId, events: batch }
-      if (this.sessionId) {
-        payload.session_id = this.sessionId
-      }
-      if (!this.beacon(payload)) {
+    for (let batch = this.nextBatch(); batch; batch = this.nextBatch()) {
+      if (!this.beacon(batch.payload, batch.projectKey)) {
         break
       }
-      this.queue.splice(0, batch.length)
+      this.remove(batch.events)
     }
+  }
+
+  /** 可以发往当前项目的事件。没有归属的事件可以发往任意项目。 */
+  sendable() {
+    const current = comparableKey(this.projectKey())
+    return this.queue.filter((event) => !event.project_key || event.project_key === current)
+  }
+
+  /** 取下一批要发的事件，没有则为 null。 */
+  nextBatch() {
+    const events = this.sendable().slice(0, this.options.batchSize)
+    if (events.length === 0) {
+      return null
+    }
+    const payload = {
+      distinct_id: this.identity(),
+      events: events.map((stored) => {
+        const event = Object.assign({}, stored)
+        delete event.project_key
+        return event
+      }),
+    }
+    if (this.sessionId) {
+      payload.session_id = this.sessionId
+    }
+    return { events, payload, projectKey: this.projectKey() }
+  }
+
+  /** 从队列里摘掉已送达的事件。 */
+  remove(sent) {
+    this.queue = this.queue.filter((event) => !sent.includes(event))
     this.persistQueue()
+  }
+
+  /**
+   * 换绑到别的项目后又换绑回来：requireConsent 模式需重新同意，并重读本地状态，
+   * 其他标签页或进程可能改过。
+   */
+  resume() {
+    this.consented = !this.options.requireConsent
+    if (!this.optedOut && this.options.storage.read(`${this.keyPrefix}opt_out`) === "1") {
+      this.optedOut = true
+      this.queue = []
+      this.distinctId = null
+      this.sessionId = null
+    }
+    if (!this.optedOut && this.options.persistence === "device") {
+      this.distinctId = null
+      this.restoreQueue()
+    }
   }
 
   /** 当前是否会采集。为 false 时不生成标识、不落盘、不发请求。 */
@@ -934,7 +1003,7 @@ class EventQueue {
     return this.optedOut
   }
 
-  /** 停止采集、丢弃待发队列、删除本地匿名标识，并把退出标记写入本地。 */
+  /** 停止采集、丢弃待发队列、删除本地匿名标识与调查记录，并把退出标记写入本地。 */
   optOut() {
     this.optedOut = true
     this.consented = !this.options.requireConsent
@@ -944,6 +1013,9 @@ class EventQueue {
     this.cancelTimer()
     this.options.storage.remove(`${this.keyPrefix}distinct_id`)
     this.options.storage.remove(`${this.keyPrefix}queue`)
+    this.options.storage.remove(`${this.keyPrefix}survey_cache`)
+    this.options.storage.remove(`${this.keyPrefix}survey_state`)
+    this.options.storage.remove(`${this.keyPrefix}survey_outbox`)
     this.options.storage.write(`${this.keyPrefix}opt_out`, "1")
   }
 
@@ -955,10 +1027,17 @@ class EventQueue {
     this.hookUnload()
   }
 
-  /** requireConsent 模式下开闸。在此之前不会有任何字节写入设备。 */
+  /**
+   * requireConsent 模式下开闸。在此之前不会有任何字节写入设备。
+   * 上次同意后没发完的事件此时读回队列。
+   */
   grantConsent() {
     this.consented = true
     this.hookUnload()
+    if (!this.optedOut) {
+      this.restoreQueue()
+    }
+    this.scheduleFlush()
   }
 
   /** 撤回同意，等价于 optOut() 并回到未同意状态。 */
@@ -972,6 +1051,39 @@ class EventQueue {
     this.distinctId = null
     this.sessionId = null
     this.options.storage.remove(`${this.keyPrefix}distinct_id`)
+    this.options.storage.remove(`${this.keyPrefix}survey_cache`)
+    this.options.storage.remove(`${this.keyPrefix}survey_outbox`)
+  }
+
+  /**
+   * 该标识就是本机标识时，删除本地的待发答卷。不会生成标识。
+   *
+   * @param {string} distinctId 已在服务端删除数据的标识
+   * @returns {boolean} 是否为本机标识
+   */
+  clearSurveyOutbox(distinctId) {
+    const { storage } = this.options
+    if ((this.distinctId ?? storage.read(`${this.keyPrefix}distinct_id`)) !== distinctId) {
+      return false
+    }
+    storage.remove(`${this.keyPrefix}survey_outbox`)
+    return true
+  }
+
+  /**
+   * 快速调查用的本地存储，键会自动加上命名空间前缀。
+   * persistence 不是 "device" 时每次返回一份新的内存存储。
+   */
+  surveyStorage() {
+    const { persistence, storage } = this.options
+    if (persistence !== "device") {
+      return memoryStorage()
+    }
+    return {
+      read: (key) => storage.read(`${this.keyPrefix}${key}`),
+      write: (key, value) => storage.write(`${this.keyPrefix}${key}`, value),
+      remove: (key) => storage.remove(`${this.keyPrefix}${key}`),
+    }
   }
 
   /** 当前的匿名标识；未采集状态下返回 null，且不会顺带生成一个。 */
@@ -1000,6 +1112,10 @@ class EventQueue {
     if (properties) {
       event.properties = properties
     }
+    const projectKey = comparableKey(this.projectKey())
+    if (projectKey) {
+      event.project_key = projectKey
+    }
     this.queue.push(event)
 
     if (this.queue.length > this.options.maxQueueSize) {
@@ -1009,7 +1125,7 @@ class EventQueue {
     this.touchSession()
     this.persistQueue()
 
-    if (this.queue.length >= this.options.batchSize) {
+    if (this.sendable().length >= this.options.batchSize) {
       void this.flush()
     } else {
       this.scheduleFlush()
@@ -1017,17 +1133,12 @@ class EventQueue {
   }
 
   /**
-   * 立即发送队列里的所有事件。
+   * 立即发送队列里属于当前项目的所有事件。
    *
    * 失败的那一批留在队列里，按指数退避重排；已在发送中时直接返回。
    */
   async flush() {
-    if (this.flushing || !this.active() || this.queue.length === 0) {
-      return
-    }
-
-    const distinctId = this.identity()
-    if (!distinctId) {
+    if (this.flushing || !this.active()) {
       return
     }
 
@@ -1035,24 +1146,22 @@ class EventQueue {
     this.flushing = true
 
     try {
-      while (this.queue.length > 0) {
-        const batch = this.queue.slice(0, this.options.batchSize)
-        const payload = { distinct_id: distinctId, events: batch }
-        if (this.sessionId) {
-          payload.session_id = this.sessionId
+      // 等待发送期间可能换绑项目或退出采集，每一批都重新判断。
+      for (;;) {
+        const batch = this.active() ? this.nextBatch() : null
+        if (!batch) {
+          return
         }
-
         try {
-          await this.send(payload)
+          await this.send(batch.payload, batch.projectKey)
         } catch {
           this.failures += 1
           this.scheduleFlush(this.backoffMs())
           return
         }
 
-        this.queue.splice(0, batch.length)
         this.failures = 0
-        this.persistQueue()
+        this.remove(batch.events)
       }
     } finally {
       this.flushing = false
@@ -1087,12 +1196,12 @@ class EventQueue {
   }
 
   /**
-   * 排一次定时发送；已有定时器时不重排。
+   * 排一次定时发送；已有定时器或没有可发的事件时不排。
    *
    * @param {number} [delayMs] 延迟毫秒数，省略则用 flushIntervalMs
    */
   scheduleFlush(delayMs) {
-    if (this.timer) {
+    if (this.timer || !this.active() || this.sendable().length === 0) {
       return
     }
     this.timer = setTimeout(
@@ -1133,7 +1242,7 @@ class EventQueue {
     }
   }
 
-  /** 启动时把上次没发出去的事件读回来，并排一次发送。 */
+  /** 把本地保存的待发事件并入队列，并排一次发送。 */
   restoreQueue() {
     if (this.options.persistence !== "device") {
       return
@@ -1144,12 +1253,713 @@ class EventQueue {
     }
     try {
       const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed) && parsed.length) {
-        this.queue = parsed.slice(-this.options.maxQueueSize)
-        this.scheduleFlush()
+      if (!Array.isArray(parsed)) {
+        return
       }
+      const stored = parsed.filter((event) => typeof event === "object" && event !== null)
+      // 默认命名空间只属于一个项目，旧版 SDK 留下的事件没有标记，在这里补上。
+      const owner = this.shared ? undefined : comparableKey(this.projectKey())
+      for (const event of stored) {
+        if (owner && !event.project_key) {
+          event.project_key = owner
+        }
+      }
+      // 同一条事件保留内存里的对象：发送中的批次按对象摘除。
+      const known = new Map(this.queue.map((event) => [event.event_id, event]))
+      const merged = stored.map((event) => known.get(event.event_id) ?? event)
+      const rest = this.queue.filter((event) => !merged.includes(event))
+      this.queue = [...merged, ...rest].slice(-this.options.maxQueueSize)
+      this.scheduleFlush()
     } catch {
       this.options.storage.remove(`${this.keyPrefix}queue`)
+    }
+  }
+}
+
+/* ---- 快速调查 ---- */
+
+const SURVEY_CACHE_KEY = "survey_cache"
+const SURVEY_STATE_KEY = "survey_state"
+const SURVEY_OUTBOX_KEY = "survey_outbox"
+
+const DEFAULT_TTL_SECONDS = 3600
+const MIN_TTL_SECONDS = 60
+const MAX_TTL_SECONDS = 86_400
+
+/** 拉取失败后多久内不再请求（秒）。 */
+const RETRY_AFTER_SECONDS = 60
+
+const OUTBOX_LIMIT = 20
+const HISTORY_LIMIT = 200
+
+/** 当前 Unix 秒。 */
+function nowSeconds() {
+  return Math.floor(Date.now() / 1000)
+}
+
+/** 解析 JSON，为空或不合法时返回 null。 */
+function parseJson(raw) {
+  if (!raw) {
+    return null
+  }
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+/** 是否为普通对象。 */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** 取数组里的字符串项，不是数组时为空。 */
+function stringList(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : []
+}
+
+/** 在末尾追加一个不重复的 id，超出上限丢最旧的。 */
+function remember(list, id) {
+  return list.includes(id) ? list : [...list, id].slice(-HISTORY_LIMIT)
+}
+
+/** 剔除缺少必要字段的清单项。 */
+function readDefinitions(value) {
+  return (Array.isArray(value) ? value : []).filter(
+    (item) =>
+      isRecord(item) &&
+      typeof item.id === "string" &&
+      typeof item.key === "string" &&
+      isRecord(item.trigger) &&
+      Array.isArray(item.questions),
+  )
+}
+
+/** 失败是否值得稍后重发：没到服务端、408、429 与 5xx。 */
+function isRetryable(error) {
+  return (
+    !(error instanceof VerhubApiError) ||
+    error.status === 408 ||
+    error.status === 429 ||
+    error.status >= 500
+  )
+}
+
+/** 属性条件是否全部满足：同类型且相等，缺少的键不满足。 */
+function matchesProperties(conditions, properties) {
+  return Object.entries(conditions ?? {}).every(
+    ([key, expected]) =>
+      Object.prototype.hasOwnProperty.call(properties, key) && properties[key] === expected,
+  )
+}
+
+/**
+ * 给存储加一层内存兜底：写不进去或抛错时，本进程内仍能读到最新值。
+ *
+ * @param {{read: Function, write: Function, remove: Function}} storage 实际的存储
+ */
+function withFallback(storage) {
+  const overlay = new Map()
+  const readSafe = (key) => {
+    try {
+      return storage.read(key)
+    } catch {
+      return null
+    }
+  }
+  const apply = (key, value, action) => {
+    try {
+      action()
+    } catch {
+      /* 由下面的回读判断是否写入 */
+    }
+    if (readSafe(key) === value) {
+      overlay.delete(key)
+    } else {
+      overlay.set(key, value)
+    }
+  }
+  return {
+    read: (key) => (overlay.has(key) ? (overlay.get(key) ?? null) : readSafe(key)),
+    write: (key, value) => apply(key, value, () => storage.write(key, value)),
+    remove: (key) => apply(key, null, () => storage.remove(key)),
+  }
+}
+
+/**
+ * 快速调查：拉取清单、匹配触发条件、决定何时展示，并负责提交与补发。
+ *
+ * 一个实例对应一个项目；换绑项目时 dispose() 后重建。
+ */
+class SurveyManager {
+  /**
+   * @param {HttpClient} http 底层 HTTP 客户端
+   * @param {EventQueue} queue 事件队列，提供匿名标识、采集状态与本地存储
+   * @param {string | undefined} projectKey 绑定的项目标识；未绑定时不发任何请求
+   * @param {{handler: Function | null, options: object, startedProjects: Set<string>}} registration 接入方登记的回调与选项
+   */
+  constructor(http, queue, projectKey, registration) {
+    this.http = http
+    this.queue = queue
+    this.projectKey = projectKey
+    this.registration = registration
+    this.storage = withFallback(queue.surveyStorage())
+    this.cache = null
+    this.inflight = null
+    this.failure = null
+    this.waiting = null
+    this.draining = null
+    /** 大于 0 时不补发。 */
+    this.paused = 0
+    this.submitted = new Set()
+    this.submitting = new Map()
+    /** 提交途中收到的关闭，提交被拒时再记录。 */
+    this.closing = new Set()
+    /** 每次退出采集加一，退出前发生的事件不再参与匹配。 */
+    this.generation = 0
+    this.disposed = false
+  }
+
+  /** 是否仍对应给定的队列与项目。 */
+  boundTo(queue, projectKey) {
+    return this.queue === queue && this.projectKey === projectKey
+  }
+
+  /** 停用本实例：取消等待中的展示，之后不再匹配与拉取。已交出去的调查仍可提交。 */
+  dispose() {
+    this.disposed = true
+    this.cancelWaiting()
+  }
+
+  /** 补发待发答卷、拉取清单并匹配启动触发；未登记回调或采集未激活时是空操作。 */
+  async start() {
+    if (!this.registration.handler || !this.active()) {
+      return
+    }
+    void this.drain()
+
+    await this.list()
+  }
+
+  /** 用就绪的清单匹配启动触发；没登记回调或该项目已匹配过时是空操作。 */
+  matchStartup(list) {
+    const { handler, startedProjects } = this.registration
+    if (!handler || !this.active() || !this.projectKey || startedProjects.has(this.projectKey)) {
+      return
+    }
+    startedProjects.add(this.projectKey)
+    this.offer(
+      list.data.filter((survey) => survey.trigger.type === "startup"),
+      list.cooldown_seconds,
+    )
+  }
+
+  /**
+   * 用一次事件匹配调查，立即返回。清单还在加载时会等加载完再匹配。
+   *
+   * @param {string} name 事件名，比较前去首尾空白并转小写
+   * @param {object} [properties] 事件属性
+   */
+  onEvent(name, properties) {
+    if (!this.registration.handler || !this.active()) {
+      return
+    }
+    void this.matchEvent(name.trim().toLowerCase(), { ...properties })
+  }
+
+  /**
+   * @param {string} key 调查标识，比较前去首尾空白并转小写
+   * @returns {Promise<object | null>} 可以展示的调查；没有资格、已提交、已关闭或取不到清单时为 null
+   */
+  async get(key) {
+    const wanted = key.trim().toLowerCase()
+    const survey = (await this.list())?.data.find((item) => item.key === wanted)
+    if (!survey || !this.active() || this.readState().closed.includes(survey.id)) {
+      return null
+    }
+    return this.present(survey)
+  }
+
+  /** 取消等待中的延迟展示。 */
+  cancelWaiting() {
+    if (this.waiting) {
+      clearTimeout(this.waiting)
+      this.waiting = null
+    }
+  }
+
+  /** 退出采集或撤回同意：删除调查的全部本地状态。 */
+  wipe() {
+    this.generation += 1
+    this.cancelWaiting()
+    this.submitted.clear()
+    this.resetIdentity()
+    this.storage.remove(SURVEY_STATE_KEY)
+  }
+
+  /** 匿名标识已更换：丢弃清单与待发答卷，保留展示记录。 */
+  resetIdentity() {
+    this.cache = null
+    this.storage.remove(SURVEY_CACHE_KEY)
+    this.storage.remove(SURVEY_OUTBOX_KEY)
+  }
+
+  /** 丢弃待发答卷。 */
+  clearOutbox() {
+    this.storage.remove(SURVEY_OUTBOX_KEY)
+  }
+
+  /** 补发待发答卷。遇到暂时性失败即停，其余失败的答卷直接丢弃。 */
+  drain() {
+    if (!this.draining) {
+      this.draining = this.sendOutbox().finally(() => {
+        this.draining = null
+      })
+    }
+    return this.draining
+  }
+
+  /**
+   * 执行 `request`，期间不补发答卷；开始前等正在发送的那一份结束。
+   *
+   * @template T
+   * @param {() => Promise<T>} request 要执行的请求
+   * @returns {Promise<T>}
+   */
+  async withoutResend(request) {
+    this.paused += 1
+    try {
+      if (this.draining) {
+        await this.draining
+      }
+      return await request()
+    } finally {
+      this.paused -= 1
+    }
+  }
+
+  /** 从最旧的一份开始逐份补发。 */
+  async sendOutbox() {
+    while (this.active() && this.paused === 0) {
+      const entry = this.readOutbox()[0]
+      if (!entry) {
+        return
+      }
+      try {
+        await this.post(entry)
+      } catch (error) {
+        if (isRetryable(error)) {
+          return
+        }
+      }
+      this.writeOutbox(
+        this.readOutbox().filter(
+          (item) =>
+            item.survey_id !== entry.survey_id || item.body.distinct_id !== entry.body.distinct_id,
+        ),
+      )
+    }
+  }
+
+  /** 当前是否可以拉取与展示。 */
+  active() {
+    return !this.disposed && Boolean(this.projectKey) && this.queue.active()
+  }
+
+  /** 拼出拉取清单用的上下文。 */
+  context(distinctId) {
+    const version = this.registration.options.version || this.http.appVersion || undefined
+    const locale = this.registration.options.locale
+    const platform = this.http.platform || undefined
+    return {
+      distinctId,
+      version,
+      locale,
+      platform,
+      id: JSON.stringify([this.projectKey, distinctId, version, locale, platform]),
+    }
+  }
+
+  /** 取当前可用的清单，就绪时顺带匹配启动触发；取不到时为 null。 */
+  async list() {
+    const list = await this.loadList()
+    if (list) {
+      this.matchStartup(list)
+    }
+    return list
+  }
+
+  /**
+   * 取当前可用的清单，缓存缺失、过期或上下文变化时才请求，并发共用同一个请求。
+   *
+   * @returns 清单；采集未激活，或拉取失败又没有旧缓存时为 null
+   */
+  async loadList() {
+    for (;;) {
+      const distinctId = this.active() ? this.queue.currentDistinctId() : null
+      if (!distinctId) {
+        return null
+      }
+      const context = this.context(distinctId)
+      const cache = this.readCache(context.id)
+      const now = nowSeconds()
+      if (cache && now < cache.expires_at && cache.expires_at - now <= MAX_TTL_SECONDS) {
+        return cache
+      }
+      if (
+        this.failure?.context === context.id &&
+        Math.abs(now - this.failure.at) < RETRY_AFTER_SECONDS
+      ) {
+        return cache
+      }
+      if (this.inflight?.context !== context.id) {
+        this.inflight = { context: context.id, promise: this.fetchList(context) }
+      }
+      await this.inflight.promise
+    }
+  }
+
+  /** 拉一次清单并写入缓存；失败只做记录，不抛错。 */
+  async fetchList(context) {
+    try {
+      const response = await this.http.request("GET", "/public/{projectKey}/surveys", {
+        pathParams: { projectKey: this.projectKey ?? "" },
+        query: {
+          distinct_id: context.distinctId,
+          version: context.version,
+          locale: context.locale,
+          platform: context.platform,
+        },
+      })
+      if (!isRecord(response) || !Array.isArray(response.data)) {
+        throw new VerhubError("调查清单的响应格式不正确")
+      }
+      this.failure = null
+      // 途中退出采集、换了标识或换绑项目的结果不再有效。
+      if (!this.active() || this.currentContextId() !== context.id) {
+        return
+      }
+      const ttl =
+        typeof response.ttl_seconds === "number" ? response.ttl_seconds : DEFAULT_TTL_SECONDS
+      this.cache = {
+        context: context.id,
+        expires_at:
+          nowSeconds() + Math.floor(Math.min(Math.max(ttl, MIN_TTL_SECONDS), MAX_TTL_SECONDS)),
+        cooldown_seconds: Number(response.cooldown_seconds) || 0,
+        data: readDefinitions(response.data),
+      }
+      this.storage.write(SURVEY_CACHE_KEY, JSON.stringify(this.cache))
+      this.pruneCounts(this.cache.data)
+      void this.drain()
+    } catch {
+      this.failure = { context: context.id, at: nowSeconds() }
+    } finally {
+      if (this.inflight?.context === context.id) {
+        this.inflight = null
+      }
+    }
+  }
+
+  /** 当前上下文的比较键；采集未激活时为 null。 */
+  currentContextId() {
+    const distinctId = this.queue.currentDistinctId()
+    return distinctId ? this.context(distinctId).id : null
+  }
+
+  /** 等清单就绪后累计命中次数，达到次数的交给展示判定。 */
+  async matchEvent(name, properties) {
+    const generation = this.generation
+    const list = await this.list()
+    if (!list || !this.registration.handler || generation !== this.generation) {
+      return
+    }
+
+    const state = this.readState()
+    const matched = list.data.filter(
+      ({ id, trigger }) =>
+        !state.shown.includes(id) &&
+        !state.closed.includes(id) &&
+        trigger.type === "event" &&
+        trigger.event === name &&
+        matchesProperties(trigger.properties, properties),
+    )
+    if (matched.length === 0) {
+      return
+    }
+
+    for (const survey of matched) {
+      state.counts[survey.id] = (state.counts[survey.id] ?? 0) + 1
+    }
+    this.writeState(state)
+
+    this.offer(
+      matched.filter((survey) => (state.counts[survey.id] ?? 0) >= (survey.trigger.count ?? 1)),
+      list.cooldown_seconds,
+    )
+  }
+
+  /** 从同时命中的调查里取第一条可展示的，按其延迟展示。 */
+  offer(candidates, cooldownSeconds) {
+    if (this.waiting || !this.active()) {
+      return
+    }
+    const state = this.readState()
+    const survey = candidates.find((item) => this.canShow(item, state, cooldownSeconds))
+    if (!survey) {
+      return
+    }
+
+    const delaySeconds = survey.trigger.delay_seconds ?? 0
+    if (delaySeconds <= 0) {
+      this.show(survey, cooldownSeconds)
+      return
+    }
+    this.waiting = setTimeout(() => {
+      this.waiting = null
+      this.show(survey, cooldownSeconds)
+    }, delaySeconds * 1000)
+    // Node 下等待展示不应吊住进程退出。
+    if (this.waiting && typeof this.waiting.unref === "function") {
+      this.waiting.unref()
+    }
+  }
+
+  /** 是否满足自动展示的全部条件：没展示过、没关闭过、不在冷却中。 */
+  canShow(survey, state, cooldownSeconds) {
+    if (!this.registration.handler || !this.active()) {
+      return false
+    }
+    if (state.shown.includes(survey.id) || state.closed.includes(survey.id)) {
+      return false
+    }
+    const elapsed = state.last_shown_at === null ? -1 : nowSeconds() - state.last_shown_at
+    return elapsed < 0 || elapsed >= cooldownSeconds
+  }
+
+  /** 重新读取本地状态再判定一次，通过则记录展示并调用回调。 */
+  show(survey, cooldownSeconds) {
+    const state = this.readState()
+    const { handler } = this.registration
+    if (!handler || !this.canShow(survey, state, cooldownSeconds)) {
+      return
+    }
+    state.shown = remember(state.shown, survey.id)
+    state.last_shown_at = nowSeconds()
+    this.writeState(state)
+    this.report("survey_shown", survey)
+
+    const onError = (error) => {
+      console.error("verhub: onSurvey 回调抛错", error)
+    }
+    try {
+      Promise.resolve(handler(this.present(survey))).catch(onError)
+    } catch (error) {
+      onError(error)
+    }
+  }
+
+  /** 包装成交给接入方的调查对象，方法可以脱离对象单独调用。 */
+  present(survey) {
+    const { id, key, title, questions } = survey
+    const context = { ...this.registration.options }
+    return {
+      id,
+      key,
+      title,
+      description: survey.description ?? null,
+      locale: survey.locale ?? null,
+      questions,
+      submit: (answers) => this.submit(survey, answers, context),
+      dismiss: () => this.dismiss(survey),
+    }
+  }
+
+  /** 提交答案，进行中的重复提交共用同一个结果。 */
+  submit(survey, answers, context) {
+    const pending = this.submitting.get(survey.id)
+    if (pending) {
+      return pending
+    }
+    const promise = this.sendAnswers(survey, answers, context).finally(() => {
+      this.submitting.delete(survey.id)
+      // 提交成功时已记为关闭，这里只对被拒的提交生效。
+      if (this.closing.delete(survey.id)) {
+        this.dismiss(survey)
+      }
+    })
+    this.submitting.set(survey.id, promise)
+    return promise
+  }
+
+  /** 发送答案；暂时性失败转为待发，答案不合法时抛错。 */
+  async sendAnswers(survey, answers, context) {
+    const distinctId = this.queue.currentDistinctId()
+    if (!distinctId || !this.projectKey || this.submitted.has(survey.id)) {
+      return
+    }
+    const entry = {
+      project_key: this.projectKey,
+      survey_id: survey.id,
+      // 固定成当下的内容，之后改动 answers 不影响补发。
+      body: JSON.parse(
+        JSON.stringify(
+          compact({
+            distinct_id: distinctId,
+            answers,
+            locale: context.locale,
+            app_version: this.http.appVersion || context.version,
+          }),
+        ),
+      ),
+    }
+    this.reportShownOnce(survey)
+
+    try {
+      await this.post(entry)
+    } catch (error) {
+      if (isRetryable(error)) {
+        // 途中退出或换了标识时不再留存答卷。
+        if (this.queue.currentDistinctId() === distinctId) {
+          this.writeOutbox([...this.readOutbox(), entry])
+        }
+      } else if (error.status !== 404) {
+        throw error
+      }
+    }
+
+    if (this.queue.active()) {
+      this.submitted.add(survey.id)
+      this.close(survey)
+      this.report("survey_submitted", survey)
+    }
+  }
+
+  /** 记录关闭。 */
+  dismiss(survey) {
+    if (this.submitting.has(survey.id)) {
+      this.closing.add(survey.id)
+      return
+    }
+    if (!this.queue.active() || this.readState().closed.includes(survey.id)) {
+      return
+    }
+    this.reportShownOnce(survey)
+    this.close(survey)
+    this.report("survey_dismissed", survey)
+  }
+
+  /** 发送一份答卷；成功状态但响应体没有 accepted 时按暂时性失败抛错。 */
+  async post(entry) {
+    const response = await this.http.request(
+      "POST",
+      "/public/{projectKey}/surveys/{surveyId}/responses",
+      {
+        pathParams: { projectKey: entry.project_key, surveyId: entry.survey_id },
+        body: entry.body,
+      },
+    )
+    if (!isRecord(response) || typeof response.accepted !== "boolean") {
+      throw new VerhubError("答卷提交的响应格式不正确")
+    }
+  }
+
+  /** 把调查记为已提交或已关闭。 */
+  close(survey) {
+    const state = this.readState()
+    state.closed = remember(state.closed, survey.id)
+    this.writeState(state)
+  }
+
+  /** 还没报过展示的调查补报一次。 */
+  reportShownOnce(survey) {
+    const state = this.readState()
+    if (state.shown.includes(survey.id)) {
+      return
+    }
+    state.shown = remember(state.shown, survey.id)
+    this.writeState(state)
+    this.report("survey_shown", survey)
+  }
+
+  /** 上报一条调查事件；已换绑项目时不报，队列里的事件会发往新项目。 */
+  report(name, survey) {
+    if (!this.disposed) {
+      this.queue.track(name, { survey_id: survey.id, survey_key: survey.key })
+    }
+  }
+
+  /** 读取上下文相符的缓存，可能已过期；没有则为 null。 */
+  readCache(context) {
+    if (this.cache?.context === context && nowSeconds() < this.cache.expires_at) {
+      return this.cache
+    }
+    const stored = parseJson(this.storage.read(SURVEY_CACHE_KEY))
+    if (
+      isRecord(stored) &&
+      stored.context === context &&
+      typeof stored.expires_at === "number" &&
+      typeof stored.cooldown_seconds === "number"
+    ) {
+      this.cache = {
+        context,
+        expires_at: stored.expires_at,
+        cooldown_seconds: stored.cooldown_seconds,
+        data: readDefinitions(stored.data),
+      }
+    }
+    return this.cache?.context === context ? this.cache : null
+  }
+
+  /** 读取展示记录，内容不合法的部分按空处理。 */
+  readState() {
+    const stored = parseJson(this.storage.read(SURVEY_STATE_KEY))
+    const raw = isRecord(stored) ? stored : {}
+    const counts = isRecord(raw.counts) ? Object.entries(raw.counts) : []
+    return {
+      shown: stringList(raw.shown),
+      closed: stringList(raw.closed),
+      counts: Object.fromEntries(counts.filter((item) => typeof item[1] === "number")),
+      last_shown_at: typeof raw.last_shown_at === "number" ? raw.last_shown_at : null,
+    }
+  }
+
+  /** 写入展示记录。 */
+  writeState(state) {
+    this.storage.write(SURVEY_STATE_KEY, JSON.stringify(state))
+  }
+
+  /** 清掉清单里已不存在的调查的计数。 */
+  pruneCounts(surveys) {
+    const state = this.readState()
+    const stale = Object.keys(state.counts).filter((id) => !surveys.some((item) => item.id === id))
+    if (stale.length === 0) {
+      return
+    }
+    for (const id of stale) {
+      delete state.counts[id]
+    }
+    this.writeState(state)
+  }
+
+  /** 读取待发答卷，按存入顺序。 */
+  readOutbox() {
+    const stored = parseJson(this.storage.read(SURVEY_OUTBOX_KEY))
+    return (Array.isArray(stored) ? stored : []).filter(
+      (item) =>
+        isRecord(item) &&
+        typeof item.project_key === "string" &&
+        typeof item.survey_id === "string" &&
+        isRecord(item.body),
+    )
+  }
+
+  /** 写入待发答卷，超出上限丢最旧的。 */
+  writeOutbox(entries) {
+    if (entries.length === 0) {
+      this.storage.remove(SURVEY_OUTBOX_KEY)
+    } else {
+      this.storage.write(SURVEY_OUTBOX_KEY, JSON.stringify(entries.slice(-OUTBOX_LIMIT)))
     }
   }
 }
@@ -1168,6 +1978,19 @@ class PublicApi {
     this.http = http
     this.analyticsOptions = analytics
     this.queue = null
+    /** 用过的全部队列，按命名空间索引。 */
+    this.queues = new Map()
+    /** 首次使用调查时才建立。 */
+    this.surveys = null
+    this.surveyRegistration = { handler: null, options: {}, startedProjects: new Set() }
+    http.onProjectKeyChange(() => {
+      if (this.queue) {
+        this.events().scheduleFlush()
+      }
+      if (this.surveys) {
+        void this.surveyManager().start()
+      }
+    })
   }
 
   /**
@@ -1358,21 +2181,25 @@ class PublicApi {
    */
   track(name, properties) {
     this.events().track(name, properties)
+    this.surveys?.onEvent(name, properties)
   }
 
-  /** 立即发送队列里的所有事件。页面卸载前调用可以避免丢掉最后一批。 */
-  flush() {
-    return this.events().flush()
+  /** 立即发送队列里的所有事件与待补发的调查答卷。页面卸载前调用可以避免丢掉最后一批。 */
+  async flush() {
+    await Promise.all([this.events().flush(), this.surveys?.drain()])
   }
 
-  /** 停止采集、丢弃待发队列、删除本地匿名标识，并把退出标记写入本地。 */
+  /** 停止采集、丢弃待发队列、删除本地匿名标识与调查记录，并把退出标记写入本地。 */
   optOut() {
     this.events().optOut()
+    this.surveys?.wipe()
   }
 
   /** 撤销退出，并生成一个新的匿名标识。 */
   optIn() {
     this.events().optIn()
+    this.surveys?.resetIdentity()
+    void this.surveys?.start()
   }
 
   /** @returns {boolean} 当前是否处于退出状态 */
@@ -1385,16 +2212,19 @@ class PublicApi {
    */
   grantConsent() {
     this.events().grantConsent()
+    void this.surveys?.start()
   }
 
   /** 撤回同意，等价于 optOut() 并回到未同意状态。 */
   revokeConsent() {
     this.events().revokeConsent()
+    this.surveys?.wipe()
   }
 
   /** 换一个新的匿名标识，切断与既往事件序列的关联。保持采集开启。 */
   resetIdentity() {
     this.events().resetIdentity()
+    this.surveys?.resetIdentity()
   }
 
   /** 当前的匿名标识；未采集状态下为 null。 */
@@ -1402,8 +2232,49 @@ class PublicApi {
     return this.events().currentDistinctId()
   }
 
+  // ---- 快速调查 ----
+
   /**
-   * 导出本机匿名标识下的全部事件明细（GDPR Art.15 / Art.20）。
+   * 登记调查的展示回调。满足后台设定的触发条件时，SDK 把调查交给回调，由你显示出来。
+   *
+   * 登记一次即可，再次调用会替换之前的回调。每条调查对每个使用者最多自动展示一次。
+   * 采集未激活（未同意、已退出等）时不会触发，激活后自动开始。
+   *
+   * 调查对象含 id、key、title、description、locale、questions，以及两个方法：
+   * submit(answers) 提交答案（答案不合法时抛 status 为 400 的 VerhubApiError，403 等其他
+   * 不可重试的 4xx 同样抛出；断网时自动稍后补发）；dismiss() 表示使用者关掉了调查，关掉之后
+   * 仍可 submit()。
+   *
+   * @param {((survey: object) => void | Promise<void>) | null} handler 展示调查的回调；传 null 取消登记
+   * @param {{locale?: string, version?: string}} [options]
+   *   语言与应用版本（默认取 appIdentifier 里的版本），省略的项沿用上一次给的值
+   */
+  onSurvey(handler, options = {}) {
+    this.surveyRegistration.handler = handler
+    this.mergeSurveyOptions(options)
+    if (handler) {
+      void this.surveyManager().start()
+    } else {
+      this.surveys?.cancelWaiting()
+    }
+  }
+
+  /**
+   * 主动取一条调查，适合放在「参与调查」按钮后面。不受自动展示的间隔与次数限制。
+   *
+   * 不会因网络问题抛错。
+   *
+   * @param {string} key 后台填写的调查标识
+   * @param {{locale?: string, version?: string}} [options] 语言与应用版本，省略的项沿用上一次给的值
+   * @returns {Promise<object | null>} 调查对象，形状同 onSurvey；已提交、已关闭、不符合投放条件或暂时取不到时为 null
+   */
+  getSurvey(key, options = {}) {
+    this.mergeSurveyOptions(options)
+    return this.surveyManager().get(key)
+  }
+
+  /**
+   * 导出本机匿名标识下的全部事件明细与调查答卷（GDPR Art.15 / Art.20）。
    *
    * @param {string} [distinctId] 省略则用当前标识
    */
@@ -1415,15 +2286,27 @@ class PublicApi {
   }
 
   /**
-   * 删除本机匿名标识下的全部事件明细（GDPR Art.17）。小时汇总不在删除范围内。
+   * 删除本机匿名标识下的全部事件明细与调查答卷（GDPR Art.17）。小时汇总不在删除范围内。
+   * 删的是本机标识时，成功后一并丢弃本地还没交上去的答卷。
    *
    * @param {string} [distinctId] 省略则用当前标识
    */
   deleteMyData(distinctId) {
-    return this.http.request("DELETE", "/public/{projectKey}/events/me", {
-      pathParams: { projectKey: this.http.requireProjectKey() },
-      query: { distinct_id: this.requireDistinctId(distinctId) },
-    })
+    const projectKey = this.http.requireProjectKey()
+    const id = this.requireDistinctId(distinctId)
+    const queue = this.events()
+    const surveys = this.surveys
+    const request = async () => {
+      const result = await this.http.request("DELETE", "/public/{projectKey}/events/me", {
+        pathParams: { projectKey },
+        query: { distinct_id: id },
+      })
+      if (queue.clearSurveyOutbox(id)) {
+        surveys?.clearOutbox()
+      }
+      return result
+    }
+    return surveys ? surveys.withoutResend(request) : request()
   }
 
   /**
@@ -1433,8 +2316,16 @@ class PublicApi {
    *   单批上限 50；app_version 省略时取 appIdentifier 里的版本
    */
   ingestEvents(payload) {
+    return this.postEvents(payload, this.http.requireProjectKey())
+  }
+
+  /**
+   * @param {object} payload 一批事件
+   * @param {string} projectKey 发往的项目
+   */
+  postEvents(payload, projectKey) {
     return this.http.request("POST", "/public/{projectKey}/events", {
-      pathParams: { projectKey: this.http.requireProjectKey() },
+      pathParams: { projectKey },
       body: compact(
         Object.assign({}, payload, {
           app_version: payload.app_version || this.http.appVersion || undefined,
@@ -1443,27 +2334,51 @@ class PublicApi {
     })
   }
 
+  /** 合并调查选项，省略的项保持原值。 */
+  mergeSurveyOptions(options) {
+    const { locale, version } = options
+    Object.assign(this.surveyRegistration.options, compact({ locale, version }))
+  }
+
+  /** 取当前项目的调查管理器；项目或本地状态的命名空间变化时重建，回调与选项保留。 */
+  surveyManager() {
+    const queue = this.events()
+    const projectKey = this.http.projectKey
+    if (!this.surveys?.boundTo(queue, projectKey)) {
+      this.surveys?.dispose()
+      this.surveys = new SurveyManager(this.http, queue, projectKey, this.surveyRegistration)
+    }
+    return this.surveys
+  }
+
   /**
-   * 首次访问时才建队列，命名空间变化时丢弃重建。
+   * 当前项目的事件队列，首次访问时才建，每个命名空间一个。
    *
-   * 旧命名空间攒下的事件留在它自己的键下，下次绑定回去时补发。
+   * 换绑后旧项目的事件留在原处，绑定回去时补发。
    */
   events() {
     const namespace =
       (this.analyticsOptions && this.analyticsOptions.namespace) ||
       analyticsNamespace(this.http.baseUrl, this.http.projectKey)
 
-    if (this.queue && this.queue.namespace !== namespace) {
-      this.queue = null
+    if (this.queue && this.queue.namespace === namespace) {
+      return this.queue
     }
-    if (!this.queue) {
-      this.queue = new EventQueue(
+    const known = this.queues.get(namespace)
+    if (known) {
+      known.resume()
+    }
+    this.queue =
+      known ||
+      new EventQueue(
         namespace,
-        (payload) => this.ingestEvents(payload),
+        (payload, projectKey) =>
+          this.postEvents(payload, projectKey || this.http.requireProjectKey()),
         this.analyticsOptions,
-        (payload) => this.beaconEvents(payload),
+        (payload, projectKey) => this.beaconEvents(payload, projectKey),
+        () => this.http.projectKey,
       )
-    }
+    this.queues.set(namespace, this.queue)
     return this.queue
   }
 
@@ -1473,13 +2388,13 @@ class PublicApi {
    * beacon 设不了请求头，平台与系统版本改走请求体。
    *
    * @param {object} payload 一批事件
+   * @param {string} [projectKey] 发往的项目
    * @returns {boolean} 浏览器是否接下了这次投递
    */
-  beaconEvents(payload) {
+  beaconEvents(payload, projectKey) {
     if (typeof navigator === "undefined" || typeof navigator.sendBeacon !== "function") {
       return false
     }
-    const projectKey = this.http.projectKey
     if (!projectKey) {
       return false
     }
@@ -2193,7 +3108,7 @@ class AdminApi {
   }
 
   /**
-   * 代最终用户删除其全部事件明细（GDPR Art.17）。小时汇总不在删除范围内。
+   * 代最终用户删除其全部事件明细与调查答卷（GDPR Art.17）。小时汇总不在删除范围内。
    *
    * @param {string} distinctId 要删除的匿名标识
    */
@@ -2222,6 +3137,116 @@ class AdminApi {
     return this.http.request("POST", "/admin/projects/{projectKey}/events/purge", {
       pathParams: { projectKey: this.http.requireProjectKey() },
       body: compact(Object.assign({}, input)),
+      auth: true,
+    })
+  }
+
+  // ---- 快速调查 ----
+
+  /**
+   * @param {{limit?: number, offset?: number, status?: "draft"|"active"|"paused"|"ended", search?: string}} [options] 分页参数、状态筛选与标题 / 标识搜索
+   * @returns 绑定项目的调查，按创建时间倒序
+   */
+  listSurveys(options = {}) {
+    return this.http.request("GET", "/admin/projects/{projectKey}/surveys", {
+      pathParams: { projectKey: this.http.requireProjectKey() },
+      query: {
+        limit: options.limit,
+        offset: options.offset,
+        status: options.status,
+        search: options.search,
+      },
+      auth: true,
+    })
+  }
+
+  /**
+   * @param {string} surveyId 调查 id
+   */
+  getSurvey(surveyId) {
+    return this.http.request("GET", "/admin/projects/{projectKey}/surveys/{id}", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      auth: true,
+    })
+  }
+
+  /**
+   * 创建调查，默认是草稿。
+   *
+   * @param {{key: string, title: string, questions: object[], status?: "draft"|"active", trigger?: object}} input 调查字段，其余字段同 getSurvey 的返回值；status: "active" 时创建即发布
+   */
+  createSurvey(input) {
+    return this.http.request("POST", "/admin/projects/{projectKey}/surveys", {
+      pathParams: { projectKey: this.http.requireProjectKey() },
+      body: compact(Object.assign({}, input)),
+      auth: true,
+    })
+  }
+
+  /**
+   * 更新调查，发布、暂停与结束也用它（改 status）。省略的字段保持原值，可空字段传
+   * null 清空，trigger 与 translations 传了就整体替换。
+   *
+   * 发布过的调查只能改题目文案，改动题目结构会得到 409，请改用 duplicateSurvey。
+   *
+   * @param {string} surveyId 调查 id
+   * @param {object} input 要改的字段
+   */
+  updateSurvey(surveyId, input) {
+    return this.http.request("PATCH", "/admin/projects/{projectKey}/surveys/{id}", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      body: compact(Object.assign({}, input)),
+      auth: true,
+    })
+  }
+
+  /**
+   * 删除调查，连同已收集的答卷。
+   *
+   * @param {string} surveyId 调查 id
+   */
+  deleteSurvey(surveyId) {
+    return this.http.request("DELETE", "/admin/projects/{projectKey}/surveys/{id}", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      auth: true,
+    })
+  }
+
+  /**
+   * 复制成一份新草稿，标识自动加后缀，不含答卷与起止时间。
+   *
+   * @param {string} surveyId 被复制的调查 id
+   * @returns 新建的草稿
+   */
+  duplicateSurvey(surveyId) {
+    return this.http.request("POST", "/admin/projects/{projectKey}/surveys/{id}/duplicate", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      auth: true,
+    })
+  }
+
+  /**
+   * @param {string} surveyId 调查 id
+   * @param {{platform?: string, app_version?: string, country_code?: string, start_time?: number, end_time?: number}} [options] 平台、应用版本、国家与时间筛选
+   * @returns 回收情况与各题统计
+   */
+  getSurveyResults(surveyId, options = {}) {
+    return this.http.request("GET", "/admin/projects/{projectKey}/surveys/{id}/results", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      query: Object.assign({}, options),
+      auth: true,
+    })
+  }
+
+  /**
+   * @param {string} surveyId 调查 id
+   * @param {object} [options] 分页参数，以及与 getSurveyResults 相同的筛选项
+   * @returns 答卷明细，按提交时间倒序
+   */
+  listSurveyResponses(surveyId, options = {}) {
+    return this.http.request("GET", "/admin/projects/{projectKey}/surveys/{id}/responses", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      query: Object.assign({}, options),
       auth: true,
     })
   }

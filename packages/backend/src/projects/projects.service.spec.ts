@@ -32,6 +32,8 @@ function createPrismaMock() {
     projectTranslation: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     versionTranslation: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     announcementTranslation: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    surveyTranslation: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    $executeRaw: jest.fn().mockResolvedValue(0),
     $transaction: jest.fn(),
   }
 }
@@ -702,6 +704,30 @@ describe("ProjectsService", () => {
     expect(result.translations).toBeUndefined()
   })
 
+  it("writes the survey cooldown and returns it to the admin only", async () => {
+    const prisma = createPrismaMock()
+    const project = {
+      projectKey: "proj",
+      name: "名称",
+      description: null,
+      surveyCooldownDays: 14,
+      aliases: [],
+      translations: [],
+    }
+    prisma.project.findUnique.mockResolvedValue(project)
+    prisma.project.update.mockResolvedValue(project)
+    prisma.$transaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(prisma))
+
+    const service = createService(prisma)
+    const updated = await service.update("proj", { survey_cooldown_days: 14 })
+
+    expect(prisma.project.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ surveyCooldownDays: 14 }) }),
+    )
+    expect(updated.survey_cooldown_days).toBe(14)
+    expect(await service.findOneByProjectKey("proj")).not.toHaveProperty("survey_cooldown_days")
+  })
+
   it("findOneByProjectKey falls back when the locale is not registered", async () => {
     const prisma = createPrismaMock()
     prisma.project.findUnique.mockResolvedValue({
@@ -813,6 +839,11 @@ describe("ProjectsService", () => {
       where: { locale: "en", announcement: { projectKey: "proj" } },
       ...move,
     })
+    expect(prisma.surveyTranslation.updateMany).toHaveBeenCalledWith({
+      where: { locale: "en", survey: { projectKey: "proj" } },
+      ...move,
+    })
+    expect(prisma.$executeRaw.mock.calls[0]?.slice(1)).toEqual(["en", "en-US", "proj", "en"])
   })
 
   it("updateLocale rejects a tag that belongs to another locale", async () => {

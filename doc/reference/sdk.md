@@ -193,6 +193,9 @@ HTTP 列里的 `{k}` 是项目 key，由客户端绑定自动填入，方法本�
 | 上报日志       | `upload_log`                 | `uploadLog`               | `POST /public/{k}/logs`                   |
 | 记录事件       | `track`                      | `track`                   | 入队，攒批后发 `POST /public/{k}/events`  |
 | 立即发送       | `flush`                      | `flush`                   | `POST /public/{k}/events`                 |
+| 登记调查回调   | `on_survey`                  | `onSurvey`                | `GET /public/{k}/surveys`                 |
+| 主动取一条调查 | `get_survey`                 | `getSurvey`               | `GET /public/{k}/surveys`                 |
+| 提交调查答案   | `survey.submit`              | `survey.submit`           | `POST /public/{k}/surveys/{id}/responses` |
 | 导出我的数据   | `export_my_data`             | `exportMyData`            | `GET /public/{k}/events/me`               |
 | 删除我的数据   | `delete_my_data`             | `deleteMyData`            | `DELETE /public/{k}/events/me`            |
 | 条款文档列表   | `list_terms`                 | `listTerms`               | `GET /public/terms`                       |
@@ -220,71 +223,79 @@ HTTP 列里的 `{k}` 是项目 key，由客户端绑定自动填入，方法本�
 
 ### `admin` 命名空间
 
-| 操作                | Python / Rust                          | TS / 纯 JS                         | HTTP                                                       |
-| ------------------- | -------------------------------------- | ---------------------------------- | ---------------------------------------------------------- |
-| 项目列表            | `list_projects`                        | `listProjects`                     | `GET /admin/projects`                                      |
-| 创建项目            | `create_project`                       | `createProject`                    | `POST /admin/projects`                                     |
-| 项目详情            | `get_project`                          | `getProject`                       | `GET /admin/projects/{k}`                                  |
-| 更新项目            | `update_project`                       | `updateProject`                    | `PATCH /admin/projects/{k}`                                |
-| 删除项目            | `delete_project`                       | `deleteProject`                    | `DELETE /admin/projects/{k}`                               |
-| 项目统计            | `get_project_statistics`               | `getProjectStatistics`             | `GET /admin/projects/statistics`                           |
-| 预览 GitHub 仓库    | `preview_github_repo`                  | `previewGithubRepo`                | `GET /admin/projects/github-repo-preview`                  |
-| 版本列表            | `list_versions`                        | `listVersions`                     | `GET /admin/projects/{k}/versions`                         |
-| 创建版本            | `create_version`                       | `createVersion`                    | `POST /admin/projects/{k}/versions`                        |
-| 版本详情            | `get_version`                          | `getVersion`                       | `GET /admin/projects/{k}/versions/{id}`                    |
-| 更新版本            | `update_version`                       | `updateVersion`                    | `PATCH /admin/projects/{k}/versions/{id}`                  |
-| 按版本号建/改       | `upsert_version`                       | `upsertVersion`                    | `PUT /admin/projects/{k}/versions/by-version/{v}`          |
-| 删除版本            | `delete_version`                       | `deleteVersion`                    | `DELETE /admin/projects/{k}/versions/{id}`                 |
-| 版本统计            | `get_version_statistics`               | `getVersionStatistics`             | `GET /admin/versions/statistics`                           |
-| 预览 GitHub Release | `preview_github_release`               | `previewGithubRelease`             | `GET /admin/projects/{k}/versions/github-release-preview`  |
-| 导入 GitHub Release | `import_github_releases`               | `importGithubReleases`             | `POST /admin/projects/{k}/versions/github-release-import`  |
-| 公告列表            | `list_announcements`                   | `listAnnouncements`                | `GET /admin/projects/{k}/announcements`                    |
-| 创建公告            | `create_announcement`                  | `createAnnouncement`               | `POST /admin/projects/{k}/announcements`                   |
-| 公告详情            | `get_announcement`                     | `getAnnouncement`                  | `GET /admin/projects/{k}/announcements/{id}`               |
-| 更新公告            | `update_announcement`                  | `updateAnnouncement`               | `PATCH /admin/projects/{k}/announcements/{id}`             |
-| 删除公告            | `delete_announcement`                  | `deleteAnnouncement`               | `DELETE /admin/projects/{k}/announcements/{id}`            |
-| 公告统计            | `get_announcement_statistics`          | `getAnnouncementStatistics`        | `GET /admin/announcements/statistics`                      |
-| 反馈列表            | `list_feedbacks`                       | `listFeedbacks`                    | `GET /admin/projects/{k}/feedbacks`                        |
-| 补录反馈            | `create_feedback`                      | `createFeedback`                   | `POST /admin/projects/{k}/feedbacks`                       |
-| 反馈详情            | `get_feedback`                         | `getFeedback`                      | `GET /admin/projects/{k}/feedbacks/{id}`                   |
-| 更新反馈            | `update_feedback`                      | `updateFeedback`                   | `PATCH /admin/projects/{k}/feedbacks/{id}`                 |
-| 删除反馈            | `delete_feedback`                      | `deleteFeedback`                   | `DELETE /admin/projects/{k}/feedbacks/{id}`                |
-| 反馈统计            | `get_feedback_statistics`              | `getFeedbackStatistics`            | `GET /admin/feedbacks/statistics`                          |
-| 日志列表            | `list_logs`                            | `listLogs`                         | `GET /admin/projects/{k}/logs`                             |
-| 补录日志            | `create_log`                           | `createLog`                        | `POST /admin/projects/{k}/logs`                            |
-| 日志统计            | `get_log_statistics`                   | `getLogStatistics`                 | `GET /admin/logs/statistics`                               |
-| 事件定义列表        | `list_event_definitions`               | `listEventDefinitions`             | `GET /admin/projects/{k}/events/definitions`               |
-| 登记事件定义        | `create_event_definition`              | `createEventDefinition`            | `POST /admin/projects/{k}/events/definitions`              |
-| 更新事件定义        | `update_event_definition`              | `updateEventDefinition`            | `PATCH /admin/projects/{k}/events/definitions/{id}`        |
-| 删除事件定义        | `delete_event_definition`              | `deleteEventDefinition`            | `DELETE /admin/projects/{k}/events/definitions/{id}`       |
-| 事件概览            | `get_event_overview`                   | `getEventOverview`                 | `GET /admin/projects/{k}/events/stats/overview`            |
-| 事件趋势            | `get_event_timeseries`                 | `getEventTimeseries`               | `GET /admin/projects/{k}/events/stats/timeseries`          |
-| 事件分布            | `get_event_breakdown`                  | `getEventBreakdown`                | `GET /admin/projects/{k}/events/stats/breakdown`           |
-| 事件热力图          | `get_event_heatmap`                    | `getEventHeatmap`                  | `GET /admin/projects/{k}/events/stats/heatmap`             |
-| 漏斗分析            | `get_funnel`                           | `getFunnel`                        | `POST /admin/projects/{k}/events/analysis/funnel`          |
-| 留存分析            | `get_retention`                        | `getRetention`                     | `POST /admin/projects/{k}/events/analysis/retention`       |
-| 路径分析            | `get_paths`                            | `getPaths`                         | `POST /admin/projects/{k}/events/analysis/paths`           |
-| 指标 DSL 求值       | `run_event_query`                      | `runEventQuery`                    | `POST /admin/projects/{k}/events/analysis/query`           |
-| 看板卡片列表        | `list_dashboard_cards`                 | `listDashboardCards`               | `GET /admin/projects/{k}/events/dashboards/cards`          |
-| 创建看板卡片        | `create_dashboard_card`                | `createDashboardCard`              | `POST /admin/projects/{k}/events/dashboards/cards`         |
-| 更新看板卡片        | `update_dashboard_card`                | `updateDashboardCard`              | `PATCH /admin/projects/{k}/events/dashboards/cards/{id}`   |
-| 删除看板卡片        | `delete_dashboard_card`                | `deleteDashboardCard`              | `DELETE /admin/projects/{k}/events/dashboards/cards/{id}`  |
-| 删除某标识的事件    | `delete_event_subject`                 | `deleteEventSubject`               | `DELETE /admin/projects/{k}/events/subjects/{distinct_id}` |
-| 批量清除事件        | `purge_events`                         | `purgeEvents`                      | `POST /admin/projects/{k}/events/purge`                    |
-| 查 Webhook 配置     | `get_github_webhook`                   | `getGithubWebhook`                 | `GET /admin/projects/{k}/github-webhook`                   |
-| 设置 Webhook secret | `set_github_webhook_secret`            | `setGithubWebhookSecret`           | `PUT /admin/projects/{k}/github-webhook`                   |
-| 重置 Webhook secret | `regenerate_github_webhook_secret`     | `regenerateGithubWebhookSecret`    | `POST /admin/projects/{k}/github-webhook/regenerate`       |
-| 清除 Webhook secret | `clear_github_webhook_secret`          | `clearGithubWebhookSecret`         | `DELETE /admin/projects/{k}/github-webhook`                |
-| 查 GitHub App 配置  | `get_github_app_config`                | `getGithubAppConfig`               | `GET /admin/github-app`                                    |
-| 改 GitHub App 配置  | `update_github_app_config`             | `updateGithubAppConfig`            | `PUT /admin/github-app`                                    |
-| 清 GitHub App 配置  | `clear_github_app_config`              | `clearGithubAppConfig`             | `DELETE /admin/github-app`                                 |
-| 查 GitHub 集成      | `get_github_integration`               | `getGithubIntegration`             | `GET /admin/projects/{k}/github-integration`               |
-| 改 GitHub 集成      | `update_github_integration`            | `updateGithubIntegration`          | `PUT /admin/projects/{k}/github-integration`               |
-| 预览仓库 Issue 模板 | `get_github_integration_repo_template` | `getGithubIntegrationRepoTemplate` | `GET /admin/projects/{k}/github-integration/repo-template` |
-| 条款文档设置列表    | `list_terms_documents`                 | `listTermsDocuments`               | `GET /admin/terms/documents`                               |
-| 查单份条款文档      | `get_terms_document`                   | `getTermsDocument`                 | `GET /admin/terms/documents/{slug}`                        |
-| 改条款文档          | `update_terms_document`                | `updateTermsDocument`              | `PUT /admin/terms/documents/{slug}`                        |
-| 恢复内置条款正文    | `reset_terms_document`                 | `resetTermsDocument`               | `DELETE /admin/terms/documents/{slug}`                     |
+| 操作                   | Python / Rust                          | TS / 纯 JS                         | HTTP                                                       |
+| ---------------------- | -------------------------------------- | ---------------------------------- | ---------------------------------------------------------- |
+| 项目列表               | `list_projects`                        | `listProjects`                     | `GET /admin/projects`                                      |
+| 创建项目               | `create_project`                       | `createProject`                    | `POST /admin/projects`                                     |
+| 项目详情               | `get_project`                          | `getProject`                       | `GET /admin/projects/{k}`                                  |
+| 更新项目               | `update_project`                       | `updateProject`                    | `PATCH /admin/projects/{k}`                                |
+| 删除项目               | `delete_project`                       | `deleteProject`                    | `DELETE /admin/projects/{k}`                               |
+| 项目统计               | `get_project_statistics`               | `getProjectStatistics`             | `GET /admin/projects/statistics`                           |
+| 预览 GitHub 仓库       | `preview_github_repo`                  | `previewGithubRepo`                | `GET /admin/projects/github-repo-preview`                  |
+| 版本列表               | `list_versions`                        | `listVersions`                     | `GET /admin/projects/{k}/versions`                         |
+| 创建版本               | `create_version`                       | `createVersion`                    | `POST /admin/projects/{k}/versions`                        |
+| 版本详情               | `get_version`                          | `getVersion`                       | `GET /admin/projects/{k}/versions/{id}`                    |
+| 更新版本               | `update_version`                       | `updateVersion`                    | `PATCH /admin/projects/{k}/versions/{id}`                  |
+| 按版本号建/改          | `upsert_version`                       | `upsertVersion`                    | `PUT /admin/projects/{k}/versions/by-version/{v}`          |
+| 删除版本               | `delete_version`                       | `deleteVersion`                    | `DELETE /admin/projects/{k}/versions/{id}`                 |
+| 版本统计               | `get_version_statistics`               | `getVersionStatistics`             | `GET /admin/versions/statistics`                           |
+| 预览 GitHub Release    | `preview_github_release`               | `previewGithubRelease`             | `GET /admin/projects/{k}/versions/github-release-preview`  |
+| 导入 GitHub Release    | `import_github_releases`               | `importGithubReleases`             | `POST /admin/projects/{k}/versions/github-release-import`  |
+| 公告列表               | `list_announcements`                   | `listAnnouncements`                | `GET /admin/projects/{k}/announcements`                    |
+| 创建公告               | `create_announcement`                  | `createAnnouncement`               | `POST /admin/projects/{k}/announcements`                   |
+| 公告详情               | `get_announcement`                     | `getAnnouncement`                  | `GET /admin/projects/{k}/announcements/{id}`               |
+| 更新公告               | `update_announcement`                  | `updateAnnouncement`               | `PATCH /admin/projects/{k}/announcements/{id}`             |
+| 删除公告               | `delete_announcement`                  | `deleteAnnouncement`               | `DELETE /admin/projects/{k}/announcements/{id}`            |
+| 公告统计               | `get_announcement_statistics`          | `getAnnouncementStatistics`        | `GET /admin/announcements/statistics`                      |
+| 反馈列表               | `list_feedbacks`                       | `listFeedbacks`                    | `GET /admin/projects/{k}/feedbacks`                        |
+| 补录反馈               | `create_feedback`                      | `createFeedback`                   | `POST /admin/projects/{k}/feedbacks`                       |
+| 反馈详情               | `get_feedback`                         | `getFeedback`                      | `GET /admin/projects/{k}/feedbacks/{id}`                   |
+| 更新反馈               | `update_feedback`                      | `updateFeedback`                   | `PATCH /admin/projects/{k}/feedbacks/{id}`                 |
+| 删除反馈               | `delete_feedback`                      | `deleteFeedback`                   | `DELETE /admin/projects/{k}/feedbacks/{id}`                |
+| 反馈统计               | `get_feedback_statistics`              | `getFeedbackStatistics`            | `GET /admin/feedbacks/statistics`                          |
+| 日志列表               | `list_logs`                            | `listLogs`                         | `GET /admin/projects/{k}/logs`                             |
+| 补录日志               | `create_log`                           | `createLog`                        | `POST /admin/projects/{k}/logs`                            |
+| 日志统计               | `get_log_statistics`                   | `getLogStatistics`                 | `GET /admin/logs/statistics`                               |
+| 事件定义列表           | `list_event_definitions`               | `listEventDefinitions`             | `GET /admin/projects/{k}/events/definitions`               |
+| 登记事件定义           | `create_event_definition`              | `createEventDefinition`            | `POST /admin/projects/{k}/events/definitions`              |
+| 更新事件定义           | `update_event_definition`              | `updateEventDefinition`            | `PATCH /admin/projects/{k}/events/definitions/{id}`        |
+| 删除事件定义           | `delete_event_definition`              | `deleteEventDefinition`            | `DELETE /admin/projects/{k}/events/definitions/{id}`       |
+| 事件概览               | `get_event_overview`                   | `getEventOverview`                 | `GET /admin/projects/{k}/events/stats/overview`            |
+| 事件趋势               | `get_event_timeseries`                 | `getEventTimeseries`               | `GET /admin/projects/{k}/events/stats/timeseries`          |
+| 事件分布               | `get_event_breakdown`                  | `getEventBreakdown`                | `GET /admin/projects/{k}/events/stats/breakdown`           |
+| 事件热力图             | `get_event_heatmap`                    | `getEventHeatmap`                  | `GET /admin/projects/{k}/events/stats/heatmap`             |
+| 漏斗分析               | `get_funnel`                           | `getFunnel`                        | `POST /admin/projects/{k}/events/analysis/funnel`          |
+| 留存分析               | `get_retention`                        | `getRetention`                     | `POST /admin/projects/{k}/events/analysis/retention`       |
+| 路径分析               | `get_paths`                            | `getPaths`                         | `POST /admin/projects/{k}/events/analysis/paths`           |
+| 指标 DSL 求值          | `run_event_query`                      | `runEventQuery`                    | `POST /admin/projects/{k}/events/analysis/query`           |
+| 看板卡片列表           | `list_dashboard_cards`                 | `listDashboardCards`               | `GET /admin/projects/{k}/events/dashboards/cards`          |
+| 创建看板卡片           | `create_dashboard_card`                | `createDashboardCard`              | `POST /admin/projects/{k}/events/dashboards/cards`         |
+| 更新看板卡片           | `update_dashboard_card`                | `updateDashboardCard`              | `PATCH /admin/projects/{k}/events/dashboards/cards/{id}`   |
+| 删除看板卡片           | `delete_dashboard_card`                | `deleteDashboardCard`              | `DELETE /admin/projects/{k}/events/dashboards/cards/{id}`  |
+| 删除某标识的事件与答卷 | `delete_event_subject`                 | `deleteEventSubject`               | `DELETE /admin/projects/{k}/events/subjects/{distinct_id}` |
+| 批量清除事件           | `purge_events`                         | `purgeEvents`                      | `POST /admin/projects/{k}/events/purge`                    |
+| 调查列表               | `list_surveys`                         | `listSurveys`                      | `GET /admin/projects/{k}/surveys`                          |
+| 查单条调查             | `get_survey`                           | `getSurvey`                        | `GET /admin/projects/{k}/surveys/{id}`                     |
+| 新建调查               | `create_survey`                        | `createSurvey`                     | `POST /admin/projects/{k}/surveys`                         |
+| 改调查、发布与暂停     | `update_survey`                        | `updateSurvey`                     | `PATCH /admin/projects/{k}/surveys/{id}`                   |
+| 删调查及其答卷         | `delete_survey`                        | `deleteSurvey`                     | `DELETE /admin/projects/{k}/surveys/{id}`                  |
+| 复制调查               | `duplicate_survey`                     | `duplicateSurvey`                  | `POST /admin/projects/{k}/surveys/{id}/duplicate`          |
+| 调查结果               | `get_survey_results`                   | `getSurveyResults`                 | `GET /admin/projects/{k}/surveys/{id}/results`             |
+| 调查答卷明细           | `list_survey_responses`                | `listSurveyResponses`              | `GET /admin/projects/{k}/surveys/{id}/responses`           |
+| 查 Webhook 配置        | `get_github_webhook`                   | `getGithubWebhook`                 | `GET /admin/projects/{k}/github-webhook`                   |
+| 设置 Webhook secret    | `set_github_webhook_secret`            | `setGithubWebhookSecret`           | `PUT /admin/projects/{k}/github-webhook`                   |
+| 重置 Webhook secret    | `regenerate_github_webhook_secret`     | `regenerateGithubWebhookSecret`    | `POST /admin/projects/{k}/github-webhook/regenerate`       |
+| 清除 Webhook secret    | `clear_github_webhook_secret`          | `clearGithubWebhookSecret`         | `DELETE /admin/projects/{k}/github-webhook`                |
+| 查 GitHub App 配置     | `get_github_app_config`                | `getGithubAppConfig`               | `GET /admin/github-app`                                    |
+| 改 GitHub App 配置     | `update_github_app_config`             | `updateGithubAppConfig`            | `PUT /admin/github-app`                                    |
+| 清 GitHub App 配置     | `clear_github_app_config`              | `clearGithubAppConfig`             | `DELETE /admin/github-app`                                 |
+| 查 GitHub 集成         | `get_github_integration`               | `getGithubIntegration`             | `GET /admin/projects/{k}/github-integration`               |
+| 改 GitHub 集成         | `update_github_integration`            | `updateGithubIntegration`          | `PUT /admin/projects/{k}/github-integration`               |
+| 预览仓库 Issue 模板    | `get_github_integration_repo_template` | `getGithubIntegrationRepoTemplate` | `GET /admin/projects/{k}/github-integration/repo-template` |
+| 条款文档设置列表       | `list_terms_documents`                 | `listTermsDocuments`               | `GET /admin/terms/documents`                               |
+| 查单份条款文档         | `get_terms_document`                   | `getTermsDocument`                 | `GET /admin/terms/documents/{slug}`                        |
+| 改条款文档             | `update_terms_document`                | `updateTermsDocument`              | `PUT /admin/terms/documents/{slug}`                        |
+| 恢复内置条款正文       | `reset_terms_document`                 | `resetTermsDocument`               | `DELETE /admin/terms/documents/{slug}`                     |
 
 > GitHub App 实例配置（`/admin/github-app`）只接受管理员 JWT；用 API key 调用会得到 401。
 > 仓库模板预览拉取失败不抛异常，原因放在返回值的 `error` 字段里。
@@ -454,14 +465,14 @@ Rust 版不起后台定时任务（那会要求调用方必须在 tokio 运行�
 
 ### 它在设备上写什么
 
-这是整个 SDK 里**唯一**会在设备上写入数据的能力，其余能力仍然一个字节都不落盘。
-启用时会保存三样东西：
+整个 SDK 里只有事件采集与[快速调查](#快速调查)会在设备上写入数据，其余能力一个字节都不落盘。
+事件采集会保存三样东西（快速调查另存的内容见[它保存和发送什么](#它保存和发送什么)）：
 
-| 内容       | 说明                                                                           |
-| ---------- | ------------------------------------------------------------------------------ |
-| 匿名标识   | 首次调用 `track` 时生成的随机 UUID。**不读取任何设备特征**，与设备指纹是两回事 |
-| 待发送队列 | 尚未上传的事件，进程重启后补发                                                 |
-| 退出标记   | 用户退出后写入；不写的话退出在重启后就失效了                                   |
+| 内容       | 说明                                                                                                        |
+| ---------- | ----------------------------------------------------------------------------------------------------------- |
+| 匿名标识   | 首次调用 `track`、`on_survey` 或 `get_survey` 时生成的随机 UUID。**不读取任何设备特征**，与设备指纹是两回事 |
+| 待发送队列 | 尚未上传的事件，进程重启后补发                                                                              |
+| 退出标记   | 用户退出后写入；不写的话退出在重启后就失效了                                                                |
 
 位置：浏览器为 `localStorage`；桌面端为用户状态目录下的 `verhub-sdk/<命名空间>.json`——
 Windows 在 `%LOCALAPPDATA%`，macOS 在 `~/Library/Application Support`，Linux 在
@@ -485,24 +496,29 @@ Windows 在 `%LOCALAPPDATA%`，macOS 在 `~/Library/Application Support`，Linux
 退出不会留下损坏的状态文件；同一命名空间下两个进程并发写仍是后写者赢，事件带幂等键，
 最坏结果是重发而非重复入库。
 
-换绑项目（`set_project_key` / `setProjectKey`）后队列按新命名空间重建，旧项目攒下的
-事件留在它自己的文件里等下次补发，不会被错发进新项目。
+换绑项目（`set_project_key` / `setProjectKey`）后，**事件只会发往入队时绑定的项目**。
+旧项目还没发完的事件留在本地，下次绑定回去时补发；显式指定 `namespace` 让多个项目共用
+时也是如此。想尽量在换绑前发完，先调 `flush()`；正在发送或发送失败的部分仍按上面的规则补发。`persistence` 为 `session` / `none` 时
+这些事件只在内存里，进程退出即丢失。绑定任何项目之前就入队的事件没有归属，Python 与
+TS / JS 会发往之后绑定的项目，Rust 只有显式指定了
+`namespace` 时才会发送。开了 `require_consent` / `requireConsent`
+时，每次换绑后都要重新调用 `grant_consent` / `grantConsent`；显式指定了 `namespace` 则不用。
 
-**在应用调用 `track` 之前，一个字节都不会写入。**
+**在应用调用 `track`、`on_survey` 或 `get_survey` 之前，一个字节都不会写入。**
 
 需要一个稳定标识的唯一原因是：单条行为记录没有分析价值，漏斗与留存必须能把同一个
 人的事件串起来才算得出来。
 
 ### 退出与同意
 
-| 方法                                   | 效果                                                       |
-| -------------------------------------- | ---------------------------------------------------------- |
-| `opt_out()` / `optOut()`               | 停止采集、清空队列、**删除本地匿名标识**，并持久化退出标记 |
-| `opt_in()` / `optIn()`                 | 撤销退出。生成**全新的**标识，不复用退出前的那个           |
-| `has_opted_out()` / `hasOptedOut()`    | 查询当前状态                                               |
-| `reset_identity()` / `resetIdentity()` | 保持采集但换标识，切断与既往序列的关联                     |
-| `export_my_data()` / `exportMyData()`  | 导出该标识下的全部事件明细（GDPR Art.15 / Art.20）         |
-| `delete_my_data()` / `deleteMyData()`  | 删除该标识下的全部事件明细（GDPR Art.17）                  |
+| 方法                                   | 效果                                                                                                                          |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `opt_out()` / `optOut()`               | 停止采集、清空队列、**删除本地匿名标识**与调查记录，并持久化退出标记                                                          |
+| `opt_in()` / `optIn()`                 | 撤销退出。生成**全新的**标识，不复用退出前的那个                                                                              |
+| `has_opted_out()` / `hasOptedOut()`    | 查询当前状态                                                                                                                  |
+| `reset_identity()` / `resetIdentity()` | 保持采集但换标识，切断与既往序列的关联；待补发的答卷丢弃，弹过哪些调查仍然记得                                                |
+| `export_my_data()` / `exportMyData()`  | 导出该标识下的全部事件明细与调查答卷（GDPR Art.15 / Art.20）                                                                  |
+| `delete_my_data()` / `deleteMyData()`  | 删除服务端该标识下的全部事件明细与调查答卷（GDPR Art.17），并丢弃本机待补发的答卷；不停止后续采集，要一并停止再调 `opt_out()` |
 
 浏览器环境下默认还会尊重 `navigator.globalPrivacyControl`（GPC）与
 `navigator.doNotTrack`，命中任一即等同于用户已退出。
@@ -517,7 +533,8 @@ GDPR 要求行为分析类处理具备合法性基础（实践中即用户同意
 
 因此面向欧盟用户时，初始化必须传 `requireConsent`（Python 为 `require_consent`），
 并在取得用户明确同意后才调用 `grant_consent()`。此前 SDK 不生成标识、不写盘、不采集，
-期间产生的事件直接丢弃而非暂存。撤回同意用 `revoke_consent()`。
+期间产生的事件直接丢弃而非暂存。上次同意期间没发完、留在设备上的事件，也要等本次
+调用 `grant_consent()` 之后才读回并补发。撤回同意用 `revoke_consent()`。
 
 **同意的取得方式、范围与举证责任在接入方一侧**——SDK 与服务端都无从判断某一次调用
 是否已经取得同意。
@@ -535,6 +552,197 @@ GDPR 要求行为分析类处理具备合法性基础（实践中即用户同意
 | 隔离本地状态           | `namespace`（默认由实例地址与项目算出，通常不用给）                                                             |
 
 完整的字段清单、存储位置与合规义务见实例内的《SDK 合规性文档》与《隐私政策》。
+
+## 快速调查
+
+在应用里弹出 1 到 3 道小题，答案直接进后台。题目、弹给谁、什么时候弹都在后台的「快速调查」里设置；应用只写一次展示代码，以后新建调查不用发版。SDK 不带界面，弹窗由你自己画，所以能和应用的样式保持一致。
+
+### 三步接入
+
+1. **后台**：「快速调查 → 新建调查 → 创建并发布」。默认就是一道启动时弹出的评分题，适合先跑通
+2. **登记回调**：应用启动时调一次 `on_survey` / `onSurvey`，该弹的时候 SDK 把调查交给它
+3. **交回结果**：用户点提交时调 `submit`，点关闭时调 `dismiss`
+
+::: code-group
+
+```ts [TypeScript]
+client.public.onSurvey((survey) => {
+  showDialog(survey.title, survey.questions, {
+    // answers 形如 { score: 5, comment: "很好用" }，键是题目的 key
+    onSubmit: (answers) => survey.submit(answers),
+    onClose: () => survey.dismiss(),
+  })
+})
+```
+
+```html [浏览器 / 纯 JS]
+<script src="./verhub-sdk.global.js"></script>
+<script>
+  const client = new VerhubClient({
+    baseUrl: "https://verhub.example.com/api/v1",
+    projectKey: "demo",
+  })
+  client.public.onSurvey((survey) => {
+    showDialog(survey.title, survey.questions, {
+      // answers 形如 { score: 5, comment: "很好用" }，键是题目的 key
+      onSubmit: (answers) => survey.submit(answers),
+      onClose: () => survey.dismiss(),
+    })
+  })
+</script>
+```
+
+```python [Python]
+def show_survey(survey):
+    # 由你实现：answers 形如 {"score": 5, "comment": "很好用"}，键是题目的 key
+    answers = ask_user(survey.title, survey.questions)
+    if answers is None:
+        survey.dismiss()
+    else:
+        survey.submit(answers)
+
+
+client.public.on_survey(show_survey)
+```
+
+```rust [Rust]
+use verhub_sdk::{SurveyAnswers, SurveyOptions};
+
+let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+client.public().on_survey(
+    move |survey| { let _ = sender.send(survey); },
+    SurveyOptions::default(),
+);
+
+while let Some(survey) = receiver.recv().await {
+    // ask_user 由你实现，返回 Option<SurveyAnswers>，
+    // 例如 SurveyAnswers::new().with("score", 5).with("comment", "很好用")
+    match ask_user(&survey.title, &survey.questions) {
+        Some(answers) => {
+            if let Err(err) = survey.submit(&answers).await {
+                eprintln!("没有提交成功：{err}");
+            }
+        }
+        None => survey.dismiss(),
+    }
+}
+```
+
+:::
+
+示例里的 `showDialog`、`ask_user` 是你自己的界面代码。能直接运行、五种题型都画好的完整示例在各语言的 README 里：[TypeScript](https://github.com/IvanHanloth/verhub/blob/main/sdk/typescript/README.md#快速调查)、[纯 JS](https://github.com/IvanHanloth/verhub/blob/main/sdk/vanilla-js/README.md#快速调查)、[Python](https://github.com/IvanHanloth/verhub/blob/main/sdk/python/README.md#快速调查)、[Rust](https://github.com/IvanHanloth/verhub/blob/main/sdk/rust/README.md#快速调查)。
+
+### 调用一览
+
+| 操作       | Python                                  | TS / 纯 JS                                  | Rust                                                |
+| ---------- | --------------------------------------- | ------------------------------------------- | --------------------------------------------------- |
+| 登记回调   | `on_survey(handler, locale=, version=)` | `onSurvey(handler, { locale, version })`    | `on_survey(handler, SurveyOptions)`                 |
+| 取消回调   | `on_survey(None)`                       | `onSurvey(null)`                            | `off_survey()`                                      |
+| 主动取一条 | `get_survey(key)` → `Survey` 或 `None`  | `await getSurvey(key)` → `Survey` 或 `null` | `get_survey(key, options).await` → `Option<Survey>` |
+| 提交       | `survey.submit(answers)`                | `await survey.submit(answers)`              | `survey.submit(&answers).await`                     |
+| 关闭       | `survey.dismiss()`                      | `survey.dismiss()`                          | `survey.dismiss()`                                  |
+
+`AsyncVerhubClient` 里 `get_survey` 与 `survey.submit` 要 `await`，`on_survey` 与 `dismiss` 不用。
+
+两个选项都可以省略：
+
+- `locale`：调查文案的语言，如 `zh-CN`。要先在后台为项目注册该语言，否则显示默认内容
+- `version`：应用版本，按版本投放的调查靠它判断。默认取 `appIdentifier` / `app_identifier` 里的版本（`MyApp/1.2.0` 即 `1.2.0`）
+
+`survey` 上的字段有 `id`、`key`、`title`、`description`、`locale`、`questions`。标题与题目都是纯文本，网页里请用 `textContent` 或框架的默认转义显示。
+
+### 题型与答案
+
+`answers` 是「题目 key → 答案」的映射。每道题都有 `key`、`type`、`title`、`description`、`required`，其余字段按题型不同：
+
+| `type`            | 题型    | 画界面要用到的字段                            | 答案                  | 示例              |
+| ----------------- | ------- | --------------------------------------------- | --------------------- | ----------------- |
+| `rating`          | 评分    | `min`、`max`，可空的 `min_label`、`max_label` | `min` 到 `max` 的整数 | `5`               |
+| `single_choice`   | 单选    | `options`（每项有 `key`、`label`）            | 选项的 `key`          | `"pro"`           |
+| `multiple_choice` | 多选    | `options`，`max_selections`（空表示不限）     | 选项 `key` 的数组     | `["sync", "api"]` |
+| `boolean`         | 是 / 否 | 可空的 `true_label`、`false_label`            | 布尔值                | `true`            |
+| `text`            | 文本    | `max_length`，可空的 `placeholder`            | 字符串                | `"很好用"`        |
+
+- `required` 的题必须答；选答题没答就不放进 `answers`。整份答卷至少要答一题
+- 选项按返回的顺序显示即可，后台设置的随机排列已经排好
+- Rust 用 `match &question.kind` 区分题型，变体是 `SurveyQuestionKind::{Rating, SingleChoice, MultipleChoice, Boolean, Text}`，其余归 `Other`
+- 遇到不认识的 `type` 时跳过那道题
+
+### 做一个主动入口
+
+「给产品打分」「功能投票」这类按钮，用后台填写的「调查 key」直接取：
+
+::: code-group
+
+```ts [TS / 纯 JS]
+const survey = await client.public.getSurvey("feature-vote")
+if (survey) showSurvey(survey)
+```
+
+```python [Python]
+survey = client.public.get_survey("feature-vote")
+if survey is not None:
+    show_survey(survey)
+```
+
+```rust [Rust]
+use verhub_sdk::SurveyOptions;
+
+if let Some(survey) = client.public().get_survey("feature-vote", SurveyOptions::default()).await {
+    show_survey(survey);
+}
+```
+
+:::
+
+返回空表示现在没有可答的：不在投放范围内、已经答过或关过、调查没在进行，或网络不通；不会抛错。它不受触发方式、调查间隔与「弹过一次」的限制，也不要求先登记回调。
+
+### 在事件发生时弹出
+
+后台把触发方式设为「事件发生时」并填好事件名，应用照常[埋点](#埋一个点)即可，不需要额外代码：
+
+```ts
+client.public.track("export_finished", { format: "pdf" })
+```
+
+累计次数、属性条件与延迟都由 SDK 在本地判断。属性条件区分类型：后台填数字 `2`，埋点传字符串 `"2"` 就不会命中。
+
+### 提交失败怎么办
+
+| 情况                                 | `submit` 的表现                                                                     |
+| ------------------------------------ | ----------------------------------------------------------------------------------- |
+| 断网、超时、服务端暂时不可用或被限流 | 正常返回。答卷存在本地（最多 20 份），之后取调查、登记回调或调 `flush()` 时自动补发 |
+| 答案不合法（400）                    | 抛出 API 错误，`message` 说明原因。让用户改完再交                                   |
+| 其他被拒绝的情况（如 403）           | 同样抛出 API 错误，通常是网关或权限配置问题                                         |
+| 已经答过、调查已停止或已收满         | 正常返回，这份答卷不计入                                                            |
+
+所以只需要给 `submit` 包一层错误处理、把消息显示出来。提交成功后再调 `submit` 或 `dismiss` 都不起作用。
+
+### 没弹出来？按顺序检查
+
+1. **登记回调了吗**：应用启动后调过 `on_survey` / `onSurvey`，并且绑定的是建调查的那个项目
+2. **调查在进行吗**：后台状态是「进行中」，没有标「未到开始时间」「已过结束时间」，也没有收满上限。触发方式为「主动入口」的不会自动弹出，要用 `get_survey` 取
+3. **刚发布或刚改过吗**：SDK 把调查与间隔设置缓存约一小时，存在本地，**重启应用也不会提前更新**
+4. **这个用户已经弹过吗**：同一条调查对同一个用户最多自动弹一次，关掉也算
+5. **还在调查间隔里吗**：默认 7 天内只自动弹一条，在「项目管理 → 编辑 → 调查间隔（天）」里改，`0` 表示不限
+6. **允许采集吗**：开了 `requireConsent` 要先调 `grantConsent()`；调过 `optOut()`、关闭了 `analytics`，或浏览器开了 GPC / Do Not Track，都不会弹
+7. **在投放对象里吗**：限定了版本，要设 `appIdentifier` 或传 `version`；限定了语言，要传 `locale`。平台、国家与抽样比例也会筛掉一部分人；国家按 IP 判断，本机与内网访问判断不出来，不会弹
+8. **事件对得上吗**：事件名、次数，以及属性的名称、值与类型
+
+**测试时想反复弹出**：先把调查间隔设为 0，再依次调 `optOut()` 与 `optIn()`，然后重启应用或刷新页面。这会清空本地的调查记录并换一个新的匿名标识，SDK 会立刻重新获取调查，等同于一个新用户。不要把它留在正式代码里。
+
+### 各语言要注意的
+
+- **Python**：同步客户端在 SDK 的后台线程里调用回调，不能直接操作 PySide6、tkinter 的控件，要先转回主线程，写法见 [Python README](https://github.com/IvanHanloth/verhub/blob/main/sdk/python/README.md#快速调查)
+- **Rust**：要在 tokio 运行时里调用 `on_survey`，并让客户端一直存活；回调里不要阻塞，像上面那样用通道转交
+- **`persistence` 设为 `session` 或 `none`**：「弹过了」「答过了」只记在内存里，每次启动都是新用户，启动时触发的调查会**每次启动都弹**，没补发的答卷也会在退出时丢失
+
+### 它保存和发送什么
+
+- 没有调用 `on_survey` / `get_survey` 时，不发请求，也不写本地。未同意或已退出采集时同样如此
+- 本地多出 `survey_cache`（调查与间隔的缓存）、`survey_state`（弹过、关过哪些，事件次数，上次弹出时间）、`survey_outbox`（待补发的答卷）三项，位置与隔离方式同[事件采集](#它在设备上写什么)
+- 答卷带匿名标识、平台、应用版本与语言，服务端另记 IP 归属的国家和地区，**不存 IP 与 User-Agent**。答卷保存到调查被删除或用户删除自己的数据为止
+- 展示、关闭、提交会自动记成 `survey_shown`、`survey_dismissed`、`survey_submitted` 三个事件，不用自己埋点
 
 ## 平台声明与请求统计
 

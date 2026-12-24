@@ -40,6 +40,10 @@ function createPrismaMock() {
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       findFirst: jest.fn().mockResolvedValue(null),
     },
+    surveyResponse: {
+      findMany: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
     $executeRaw: jest.fn().mockResolvedValue(1),
     $transaction: jest.fn((operations: Promise<unknown>[]) => Promise.all(operations)),
   }
@@ -281,19 +285,70 @@ describe("EventsIngestService.deleteSubject", () => {
   it("deletes detail and daily-unique rows but leaves the hourly rollup alone", async () => {
     const prisma = createPrismaMock()
     prisma.eventRecord.deleteMany.mockResolvedValue({ count: 12 })
+    prisma.surveyResponse.deleteMany.mockResolvedValue({ count: 2 })
     const { service } = build(prisma)
 
     const result = await service.deleteSubject("demo", "user-1")
 
-    expect(result).toEqual({ deleted: 12 })
+    expect(result).toEqual({ deleted: 12, deleted_survey_responses: 2 })
     expect(prisma.eventRecord.deleteMany).toHaveBeenCalledWith({
       where: { projectKey: "demo", distinctId: "user-1" },
     })
     expect(prisma.eventActiveUser.deleteMany).toHaveBeenCalledWith({
       where: { projectKey: "demo", distinctId: "user-1" },
     })
+    expect(prisma.surveyResponse.deleteMany).toHaveBeenCalledWith({
+      where: { projectKey: "demo", distinctId: "user-1" },
+    })
     // EventStat 是纯计数、不含标识符，按 GDPR Recital 26 属于匿名数据，不在删除范围内。
     expect(rawCallsFor(prisma, "EventStat")).toHaveLength(0)
+  })
+})
+
+describe("EventsIngestService.exportSubject", () => {
+  it("includes the survey responses left under the same identifier", async () => {
+    const { service, prisma } = build()
+    prisma.surveyResponse.findMany.mockResolvedValue([
+      {
+        surveyId: "s1",
+        survey: { key: "nps" },
+        answers: { score: 9 },
+        locale: "zh-CN",
+        appVersion: "1.2.0",
+        platform: Platform.WINDOWS,
+        platformVersion: "11",
+        countryCode: "CN",
+        countryName: "中国",
+        regionName: "广东省",
+        createdAt: 1_760_000_000,
+      },
+    ])
+
+    const result = await service.exportSubject("demo", "user-1")
+
+    expect(prisma.surveyResponse.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { projectKey: "demo", distinctId: "user-1" } }),
+    )
+    expect(result).toEqual({
+      distinct_id: "user-1",
+      total: 0,
+      data: [],
+      survey_responses: [
+        {
+          survey_id: "s1",
+          survey_key: "nps",
+          answers: { score: 9 },
+          locale: "zh-CN",
+          app_version: "1.2.0",
+          platform: "windows",
+          platform_version: "11",
+          country_code: "CN",
+          country_name: "中国",
+          region_name: "广东省",
+          created_at: 1_760_000_000,
+        },
+      ],
+    })
   })
 })
 

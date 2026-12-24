@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,46 @@ pub struct QueuedEvent {
     pub properties: Option<Map<String, Value>>,
 }
 
+/// 本地队列里的事件。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredEvent {
+    #[serde(flatten)]
+    event: QueuedEvent,
+    /// 入队时绑定的项目，只用来判断归属，不随事件上报。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_key: Option<String>,
+}
+
+impl StoredEvent {
+    /// 能否发往该项目。没有归属的事件可以发往任意项目。
+    fn belongs_to(&self, project_key: Option<&str>) -> bool {
+        self.project_key.is_none() || self.project_key == comparable_key(project_key)
+    }
+}
+
+/// 用于比较的项目标识，与服务端一样忽略首尾空白与大小写；为空时为 `None`。
+fn comparable_key(project_key: Option<&str>) -> Option<String> {
+    let key = project_key?.trim().to_lowercase();
+    (!key.is_empty()).then_some(key)
+}
+
+/// 给没有标记的事件补上归属：默认命名空间只属于一个项目，旧版 SDK 留下的事件没有标记。
+/// 显式指定的命名空间可能由多个项目共用，不补。
+fn adopt(mut events: Vec<StoredEvent>, owner: Option<&String>) -> Vec<StoredEvent> {
+    if let Some(owner) = owner {
+        for event in &mut events {
+            event.project_key.get_or_insert_with(|| owner.clone());
+        }
+    }
+    events
+}
+
+/// 超出上限时丢最旧的。
+fn trim(events: &mut Vec<StoredEvent>, max: usize) {
+    let excess = events.len().saturating_sub(max);
+    events.drain(..excess);
+}
+
 /// 一次上报的载荷。
 #[derive(Debug, Clone, Serialize)]
 pub struct EventBatch {
@@ -144,7 +184,7 @@ fn random_u64() -> u64 {
     hasher.finish()
 }
 
-fn now_seconds() -> i64 {
+pub(crate) fn now_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -252,6 +292,13 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// 串行化本进程内对状态文件的「读出—改写」，避免并发写入互相覆盖。
+static FILE_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_files() -> MutexGuard<'static, ()> {
+    FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 本地状态的读写。目录不可写时退化成不持久化。
 #[derive(Debug)]
 enum Storage {
@@ -263,34 +310,44 @@ enum Storage {
 impl Storage {
     fn read(&self, key: &str) -> Option<String> {
         match self {
-            Storage::File(path) => Self::read_file(path).get(key).cloned(),
+            Storage::File(path) => {
+                let _files = lock_files();
+                Self::read_file(path).get(key).cloned()
+            }
             Storage::Memory(map) => map.lock().ok()?.get(key).cloned(),
             Storage::Null => None,
         }
     }
 
-    fn write(&self, key: &str, value: &str) {
+    /// 写入一个键，返回之后能否读回来。
+    fn write(&self, key: &str, value: &str) -> bool {
         match self {
             Storage::File(path) => {
+                let _files = lock_files();
                 let mut data = Self::read_file(path);
                 data.insert(key.to_string(), value.to_string());
-                Self::write_file(path, &data);
+                Self::write_file(path, &data)
             }
-            Storage::Memory(map) => {
-                if let Ok(mut guard) = map.lock() {
+            Storage::Memory(map) => match map.lock() {
+                Ok(mut guard) => {
                     guard.insert(key.to_string(), value.to_string());
+                    true
                 }
-            }
-            Storage::Null => {}
+                Err(_) => false,
+            },
+            Storage::Null => false,
         }
     }
 
+    /// 删除一个键；本来就没有时不写盘。
     fn remove(&self, key: &str) {
         match self {
             Storage::File(path) => {
+                let _files = lock_files();
                 let mut data = Self::read_file(path);
-                data.remove(key);
-                Self::write_file(path, &data);
+                if data.remove(key).is_some() {
+                    Self::write_file(path, &data);
+                }
             }
             Storage::Memory(map) => {
                 if let Ok(mut guard) = map.lock() {
@@ -308,16 +365,16 @@ impl Storage {
             .unwrap_or_default()
     }
 
-    fn write_file(path: &PathBuf, data: &HashMap<String, String>) {
+    fn write_file(path: &PathBuf, data: &HashMap<String, String>) -> bool {
         if let Some(parent) = path.parent() {
             if std::fs::create_dir_all(parent).is_err() {
                 log::debug!("verhub: 事件采集状态目录不可写，本次不持久化");
-                return;
+                return false;
             }
         }
         let Ok(raw) = serde_json::to_string(data) else {
             log::debug!("verhub: 事件采集状态序列化失败");
-            return;
+            return false;
         };
 
         // 先写临时文件再 rename，写入过程中崩溃不会留下半个 JSON。
@@ -325,18 +382,20 @@ impl Storage {
         if std::fs::write(&tmp, raw).is_err() {
             log::debug!("verhub: 事件采集状态写入失败，本次不持久化");
             let _ = std::fs::remove_file(&tmp);
-            return;
+            return false;
         }
         if std::fs::rename(&tmp, path).is_err() {
             log::debug!("verhub: 事件采集状态替换失败，本次不持久化");
             let _ = std::fs::remove_file(&tmp);
+            return false;
         }
+        true
     }
 }
 
 #[derive(Debug)]
 struct QueueState {
-    queue: Vec<QueuedEvent>,
+    queue: Vec<StoredEvent>,
     distinct_id: Option<String>,
     session_id: Option<String>,
     last_event_at: Option<Instant>,
@@ -349,19 +408,28 @@ struct QueueState {
 /// 事件队列：攒批入队，满一批或距上次发送超过 `flush_interval` 时要求发送。
 ///
 /// 每条事件带 `event_id` 幂等键，重发不会在服务端产生重复。队列本身不发请求，
-/// 取批与提交由 [`crate::PublicApi`] 驱动。
+/// 取批与提交由 [`crate::PublicApi`] 驱动。事件只发往入队时绑定的项目。
 #[derive(Debug)]
 pub struct EventQueue {
     options: AnalyticsOptions,
     storage: Storage,
     prefix: String,
-    /// 本地状态的命名空间。调用方据此判断绑定项目变化后要不要重建队列。
+    /// 本地状态的命名空间。调用方据此判断绑定项目变化后要不要换队列。
     namespace: String,
     state: Mutex<QueueState>,
+    /// 默认命名空间所属的项目；显式指定了命名空间时为 `None`。
+    owner: Option<String>,
+    /// 写不进本地存储的调查状态，只在本进程内有效。
+    survey_memory: Mutex<HashMap<String, String>>,
 }
 
 impl EventQueue {
-    pub(crate) fn new(namespace: &str, mut options: AnalyticsOptions) -> Self {
+    /// `project_key` 是当前绑定的项目。
+    pub(crate) fn new(
+        namespace: &str,
+        mut options: AnalyticsOptions,
+        project_key: Option<&str>,
+    ) -> Self {
         options.batch_size = options.batch_size.clamp(1, SERVER_BATCH_MAX);
 
         // 显式的 namespace 选项优先于调用方算出来的那个。
@@ -386,15 +454,18 @@ impl EventQueue {
         let opted_out = storage.read(&format!("{prefix}opt_out")).as_deref() == Some("1");
         let consented = !options.require_consent;
 
+        let owner = options
+            .namespace
+            .is_none()
+            .then(|| comparable_key(project_key))
+            .flatten();
         let mut queue = Vec::new();
         if options.enabled && !opted_out && consented {
             if let Some(raw) = storage.read(&format!("{prefix}queue")) {
-                match serde_json::from_str::<Vec<QueuedEvent>>(&raw) {
-                    Ok(mut restored) => {
-                        if restored.len() > options.max_queue_size {
-                            restored.drain(..restored.len() - options.max_queue_size);
-                        }
-                        queue = restored;
+                match serde_json::from_str::<Vec<StoredEvent>>(&raw) {
+                    Ok(stored) => {
+                        queue = adopt(stored, owner.as_ref());
+                        trim(&mut queue, options.max_queue_size);
                     }
                     Err(_) => storage.remove(&format!("{prefix}queue")),
                 }
@@ -417,7 +488,39 @@ impl EventQueue {
                 opted_out,
                 consented,
             }),
+            owner,
+            survey_memory: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// 读一项调查状态，`name` 是不带前缀的键名。
+    pub(crate) fn read_survey(&self, name: &str) -> Option<String> {
+        let key = format!("{}{name}", self.prefix);
+        let kept = self.survey_memory().get(&key).cloned();
+        kept.or_else(|| self.storage.read(&key))
+    }
+
+    /// 写一项调查状态。本地存储写不进去时留在内存里。
+    pub(crate) fn write_survey(&self, name: &str, value: &str) {
+        let key = format!("{}{name}", self.prefix);
+        let stored = self.storage.write(&key, value);
+        let mut memory = self.survey_memory();
+        if stored {
+            memory.remove(&key);
+        } else {
+            memory.insert(key, value.to_string());
+        }
+    }
+
+    /// 删除一项调查状态。
+    pub(crate) fn remove_survey(&self, name: &str) {
+        let key = format!("{}{name}", self.prefix);
+        self.survey_memory().remove(&key);
+        self.storage.remove(&key);
+    }
+
+    fn survey_memory(&self) -> MutexGuard<'_, HashMap<String, String>> {
+        self.survey_memory.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 当前是否会采集。为 false 时不生成标识、不落盘、不发请求。
@@ -458,10 +561,43 @@ impl EventQueue {
     }
 
     /// `require_consent` 模式下开闸。在此之前不会有任何字节写入设备。
+    ///
+    /// 上次同意后没发完的事件此时读回队列。
     pub fn grant_consent(&self) {
+        let stored = self.stored_queue();
         if let Ok(mut state) = self.state.lock() {
             state.consented = true;
+            if !state.opted_out {
+                self.merge(&mut state, stored);
+            }
         }
+    }
+
+    /// 本地保存的待发事件；不落盘时为空。
+    fn stored_queue(&self) -> Vec<StoredEvent> {
+        if self.options.persistence != AnalyticsPersistence::Device {
+            return Vec::new();
+        }
+        let stored = self
+            .storage
+            .read(&format!("{}queue", self.prefix))
+            .and_then(|raw| serde_json::from_str::<Vec<StoredEvent>>(&raw).ok())
+            .unwrap_or_default();
+        adopt(stored, self.owner.as_ref())
+    }
+
+    /// 把本地保存的事件并入队列，同一条事件保留内存里的那份。
+    fn merge(&self, state: &mut QueueState, mut stored: Vec<StoredEvent>) {
+        for kept in std::mem::take(&mut state.queue) {
+            if !stored
+                .iter()
+                .any(|e| e.event.event_id == kept.event.event_id)
+            {
+                stored.push(kept);
+            }
+        }
+        trim(&mut stored, self.options.max_queue_size);
+        state.queue = stored;
     }
 
     /// 撤回同意，等价于 [`EventQueue::opt_out`] 并回到未同意状态。
@@ -470,6 +606,28 @@ impl EventQueue {
         if let Ok(mut state) = self.state.lock() {
             state.consented = false;
         }
+    }
+
+    /// 换绑到别的项目后又换绑回来：`require_consent` 模式需重新同意，并重读本地状态，
+    /// 其他进程可能改过。
+    pub(crate) fn resume(&self) {
+        let opted_out = self.storage.read(&format!("{}opt_out", self.prefix));
+        let stored = self.stored_queue();
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.consented = !self.options.require_consent;
+        if opted_out.as_deref() == Some("1") && !state.opted_out {
+            state.opted_out = true;
+            state.queue.clear();
+            state.distinct_id = None;
+            state.session_id = None;
+        }
+        if state.opted_out || self.options.persistence != AnalyticsPersistence::Device {
+            return;
+        }
+        state.distinct_id = None;
+        self.merge(&mut state, stored);
     }
 
     /// 换一个新的匿名标识，切断与既往事件序列的关联。
@@ -489,8 +647,14 @@ impl EventQueue {
         Some(self.identity())
     }
 
-    /// 入队一条事件，返回是否该立即发送（攒够一批，或距上次发送已超过间隔）。
-    pub(crate) fn enqueue(&self, name: &str, properties: Option<Map<String, Value>>) -> bool {
+    /// 入队一条属于 `project_key` 的事件，返回是否该立即发送（攒够一批，或距上次发送
+    /// 已超过间隔）。
+    pub(crate) fn enqueue(
+        &self,
+        name: &str,
+        properties: Option<Map<String, Value>>,
+        project_key: Option<&str>,
+    ) -> bool {
         if !self.active() {
             return false;
         }
@@ -508,11 +672,11 @@ impl EventQueue {
                 Err(_) => return false,
             };
 
-            state.queue.push(event);
-            if state.queue.len() > self.options.max_queue_size {
-                let excess = state.queue.len() - self.options.max_queue_size;
-                state.queue.drain(..excess);
-            }
+            state.queue.push(StoredEvent {
+                event,
+                project_key: comparable_key(project_key),
+            });
+            trim(&mut state.queue, self.options.max_queue_size);
 
             // 空闲超过 session_timeout 就换一个会话号。会话号从不落盘。
             let now = Instant::now();
@@ -528,35 +692,53 @@ impl EventQueue {
             let due = state.last_flush_at.map_or(true, |at| {
                 now.duration_since(at) >= self.options.flush_interval
             });
-            state.queue.len() >= self.options.batch_size || due
+            let waiting = state
+                .queue
+                .iter()
+                .filter(|event| event.belongs_to(project_key))
+                .count();
+            waiting >= self.options.batch_size || due
         };
 
         self.persist_queue();
         should_flush
     }
 
-    /// 取出下一批待发送的载荷；没有可发的返回 `None`。
-    pub(crate) fn take_batch(&self) -> Option<EventBatch> {
+    /// 取出下一批可以发往 `project_key` 的事件；没有可发的返回 `None`。
+    pub(crate) fn take_batch(&self, project_key: Option<&str>) -> Option<EventBatch> {
         let distinct_id = self.current_distinct_id()?;
-        let state = self.state.lock().ok()?;
-        if state.queue.is_empty() {
+        let mut state = self.state.lock().ok()?;
+        let events: Vec<QueuedEvent> = state
+            .queue
+            .iter_mut()
+            .filter(|stored| stored.belongs_to(project_key))
+            .take(self.options.batch_size)
+            .map(|stored| {
+                // 没有归属的事件就此归这个项目，并发的发送不会再发往别的项目。
+                stored.project_key = comparable_key(project_key);
+                stored.event.clone()
+            })
+            .collect();
+        if events.is_empty() {
             return None;
         }
 
-        let size = state.queue.len().min(self.options.batch_size);
         Some(EventBatch {
             distinct_id,
             session_id: state.session_id.clone(),
             app_version: None,
-            events: state.queue[..size].to_vec(),
+            events,
         })
     }
 
-    /// 一批发送成功后从队列里摘掉。
-    pub(crate) fn commit(&self, sent: usize) {
+    /// 一批发送成功后按幂等键从队列里摘掉；并发发送同一批时重复提交无副作用。
+    pub(crate) fn commit(&self, sent: &[QueuedEvent]) {
         if let Ok(mut state) = self.state.lock() {
-            let sent = sent.min(state.queue.len());
-            state.queue.drain(..sent);
+            state.queue.retain(|stored| {
+                !sent
+                    .iter()
+                    .any(|done| done.event_id == stored.event.event_id)
+            });
             state.failures = 0;
             state.last_flush_at = Some(Instant::now());
         }
@@ -581,7 +763,7 @@ impl EventQueue {
             .min(MAX_BACKOFF)
     }
 
-    /// 本地状态的命名空间。绑定项目变了就该按新命名空间重建队列。
+    /// 本地状态的命名空间。绑定项目变了就该换成对应的队列。
     pub fn namespace(&self) -> &str {
         &self.namespace
     }
@@ -634,7 +816,7 @@ mod tests {
     use super::*;
 
     fn memory_queue(options: AnalyticsOptions) -> EventQueue {
-        let mut queue = EventQueue::new("test", options);
+        let mut queue = EventQueue::new("test", options, None);
         // 测试一律用内存存储，不碰真实用户目录。
         queue.storage = Storage::Memory(Mutex::new(HashMap::new()));
         queue
@@ -665,17 +847,17 @@ mod tests {
         });
 
         // 第一条：既没满也没到间隔，不该要求发送。
-        assert!(!queue.enqueue("a", None));
-        assert!(queue.enqueue("b", None));
+        assert!(!queue.enqueue("a", None, None));
+        assert!(queue.enqueue("b", None, None));
     }
 
     #[test]
     fn every_event_carries_a_unique_idempotency_key() {
         let queue = memory_queue(session_options());
-        queue.enqueue("a", None);
-        queue.enqueue("b", None);
+        queue.enqueue("a", None, None);
+        queue.enqueue("b", None, None);
 
-        let batch = queue.take_batch().expect("batch");
+        let batch = queue.take_batch(None).expect("batch");
         assert_eq!(batch.events.len(), 2);
         assert_ne!(batch.events[0].event_id, batch.events[1].event_id);
     }
@@ -683,9 +865,9 @@ mod tests {
     #[test]
     fn a_batch_shares_one_distinct_and_session_id() {
         let queue = memory_queue(session_options());
-        queue.enqueue("a", None);
+        queue.enqueue("a", None, None);
 
-        let batch = queue.take_batch().expect("batch");
+        let batch = queue.take_batch(None).expect("batch");
         assert!(!batch.distinct_id.is_empty());
         assert!(batch.session_id.is_some());
     }
@@ -693,13 +875,13 @@ mod tests {
     #[test]
     fn a_failed_batch_stays_queued_with_the_same_ids() {
         let queue = memory_queue(session_options());
-        queue.enqueue("a", None);
+        queue.enqueue("a", None, None);
 
-        let first = queue.take_batch().expect("batch");
+        let first = queue.take_batch(None).expect("batch");
         queue.record_failure();
 
         // 没有 commit，事件仍在队列里，幂等键不变。
-        let retry = queue.take_batch().expect("batch");
+        let retry = queue.take_batch(None).expect("batch");
         assert_eq!(first.events[0].event_id, retry.events[0].event_id);
     }
 
@@ -709,13 +891,16 @@ mod tests {
             batch_size: 1,
             ..session_options()
         });
-        queue.enqueue("a", None);
-        queue.enqueue("b", None);
+        queue.enqueue("a", None, None);
+        queue.enqueue("b", None, None);
         assert_eq!(queue.pending(), 2);
 
-        queue.commit(1);
+        let sent = queue.take_batch(None).expect("batch").events;
+        queue.commit(&sent);
+        // 同一批再提交一次不会误删后面的事件。
+        queue.commit(&sent);
         assert_eq!(queue.pending(), 1);
-        assert_eq!(queue.take_batch().expect("batch").events[0].name, "b");
+        assert_eq!(queue.take_batch(None).expect("batch").events[0].name, "b");
     }
 
     #[test]
@@ -726,16 +911,16 @@ mod tests {
             ..Default::default()
         };
 
-        let queue = EventQueue::new("test", options.clone());
-        queue.enqueue("a", None);
+        let queue = EventQueue::new("test", options.clone(), None);
+        queue.enqueue("a", None, None);
         queue.opt_out();
 
         assert_eq!(queue.pending(), 0);
-        assert!(queue.take_batch().is_none());
+        assert!(queue.take_batch(None).is_none());
         assert!(queue.current_distinct_id().is_none());
 
         // 退出标记落了盘，重启后仍然生效。
-        let restarted = EventQueue::new("test", options);
+        let restarted = EventQueue::new("test", options, None);
         assert!(restarted.has_opted_out());
         assert!(!restarted.active());
 
@@ -755,6 +940,38 @@ mod tests {
     }
 
     #[test]
+    fn consent_brings_back_what_the_last_run_left() {
+        let path = std::env::temp_dir().join(format!(
+            "verhub-consent-{}-{}.json",
+            std::process::id(),
+            random_id()
+        ));
+        let options = AnalyticsOptions {
+            require_consent: true,
+            state_path: Some(path.clone()),
+            ..Default::default()
+        };
+        let first = EventQueue::new("t", options.clone(), Some("a"));
+        first.grant_consent();
+        first.enqueue("last_run", None, Some("a"));
+
+        let restarted = EventQueue::new("t", options, Some("a"));
+        restarted.grant_consent();
+        restarted.enqueue("now", None, Some("a"));
+        let names: Vec<String> = restarted
+            .take_batch(Some("a"))
+            .expect("batch")
+            .events
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(names, ["last_run", "now"]);
+        restarted.grant_consent();
+        assert_eq!(restarted.pending(), 2, "重复同意不会重复读回");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn require_consent_collects_nothing_before_consent() {
         let queue = memory_queue(AnalyticsOptions {
             require_consent: true,
@@ -762,13 +979,13 @@ mod tests {
         });
 
         assert!(!queue.active());
-        assert!(!queue.enqueue("a", None));
+        assert!(!queue.enqueue("a", None, None));
         assert_eq!(queue.pending(), 0);
         assert!(queue.current_distinct_id().is_none());
 
         queue.grant_consent();
         assert!(queue.active());
-        queue.enqueue("b", None);
+        queue.enqueue("b", None, None);
         assert_eq!(queue.pending(), 1);
     }
 
@@ -778,7 +995,7 @@ mod tests {
             enabled: false,
             ..session_options()
         });
-        assert!(!queue.enqueue("a", None));
+        assert!(!queue.enqueue("a", None, None));
         assert_eq!(queue.pending(), 0);
     }
 
@@ -789,11 +1006,11 @@ mod tests {
             batch_size: 10,
             ..session_options()
         });
-        queue.enqueue("a", None);
-        queue.enqueue("b", None);
-        queue.enqueue("c", None);
+        queue.enqueue("a", None, None);
+        queue.enqueue("b", None, None);
+        queue.enqueue("c", None, None);
 
-        let batch = queue.take_batch().expect("batch");
+        let batch = queue.take_batch(None).expect("batch");
         let names: Vec<_> = batch.events.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["b", "c"]);
     }
@@ -806,12 +1023,12 @@ mod tests {
             ..Default::default()
         };
 
-        let first = EventQueue::new("test", options.clone());
-        first.enqueue("a", None);
-        let queued = first.take_batch().expect("batch");
+        let first = EventQueue::new("test", options.clone(), None);
+        first.enqueue("a", None, None);
+        let queued = first.take_batch(None).expect("batch");
 
-        let restarted = EventQueue::new("test", options);
-        let replayed = restarted.take_batch().expect("batch");
+        let restarted = EventQueue::new("test", options, None);
+        let replayed = restarted.take_batch(None).expect("batch");
         assert_eq!(replayed.events[0].event_id, queued.events[0].event_id);
 
         let _ = std::fs::remove_file(&path);
@@ -825,8 +1042,9 @@ mod tests {
                 persistence: AnalyticsPersistence::None,
                 ..Default::default()
             },
+            None,
         );
-        queue.enqueue("a", None);
+        queue.enqueue("a", None, None);
 
         assert!(matches!(queue.storage, Storage::Null));
         assert!(queue.storage.read("anything").is_none());

@@ -67,6 +67,8 @@ export type ProjectItem = {
   event_allowlist_enabled: boolean
   /** 单个来源地址每天能带进来的新匿名标识数，0 表示不限，默认 200。 */
   event_new_ids_per_ip_daily: number
+  /** 同一使用者两次自动展示调查的最小间隔天数，0 表示不限；旧版服务端不返回。 */
+  survey_cooldown_days?: number
   /** 改名后保留的旧 Project Key（别名），均可访问到本项目。新到旧排序。 */
   aliases: string[]
   /**
@@ -254,6 +256,8 @@ export type EventSubjectExport = {
   distinct_id: string
   total: number
   data: EventSubjectRecord[]
+  /** 该标识提交过的调查答卷；旧版服务端不返回。 */
+  survey_responses?: SurveySubjectResponse[]
 }
 
 /** 数据主体删除的结果。 */
@@ -271,6 +275,223 @@ export type EventSubjectDeleteResponse = {
   success: boolean
   /** 删除的事件明细条数。 */
   deleted: number
+  /** 删除的调查答卷数；旧版服务端不返回。 */
+  deleted_survey_responses?: number
+}
+
+// ---- 快速调查 ----
+
+/** 调查状态：草稿、进行中、已暂停、已结束。 */
+export type SurveyStatus = "draft" | "active" | "paused" | "ended"
+
+/** 题目的公共字段。 */
+type SurveyQuestionBase = {
+  /** 题目标识，也是答案对象里的键。 */
+  key: string
+  title: string
+  description: string | null
+  /** 是否必答。 */
+  required: boolean
+}
+
+/** 是非题，答案是 `true` / `false`。 */
+export type BooleanSurveyQuestion = SurveyQuestionBase & {
+  type: "boolean"
+  /** 「是」选项的文案，null 时由你决定。 */
+  true_label: string | null
+  /** 「否」选项的文案，null 时由你决定。 */
+  false_label: string | null
+}
+
+/** 评分题，答案是 `min` 到 `max` 之间的整数。 */
+export type RatingSurveyQuestion = SurveyQuestionBase & {
+  type: "rating"
+  min: number
+  max: number
+  /** 最低分旁边的说明，如「很不满意」。 */
+  min_label: string | null
+  /** 最高分旁边的说明，如「非常满意」。 */
+  max_label: string | null
+}
+
+/** 选择题的一个选项。 */
+export type SurveyOption = {
+  /** 提交答案时用的值。 */
+  key: string
+  label: string
+}
+
+/** 单选题，答案是所选选项的 `key`。 */
+export type SingleChoiceSurveyQuestion = SurveyQuestionBase & {
+  type: "single_choice"
+  /** 按数组顺序展示即可。 */
+  options: SurveyOption[]
+  /** 是否为每个使用者打乱选项，仅管理接口返回。 */
+  shuffle?: boolean
+}
+
+/** 多选题，答案是所选选项 `key` 的数组。 */
+export type MultipleChoiceSurveyQuestion = SurveyQuestionBase & {
+  type: "multiple_choice"
+  /** 按数组顺序展示即可。 */
+  options: SurveyOption[]
+  /** 最多可选几项，null 表示不限。 */
+  max_selections: number | null
+  /** 是否为每个使用者打乱选项，仅管理接口返回。 */
+  shuffle?: boolean
+}
+
+/** 文本题，答案是字符串。 */
+export type TextSurveyQuestion = SurveyQuestionBase & {
+  type: "text"
+  /** 最多多少个字符。 */
+  max_length: number
+  placeholder: string | null
+}
+
+/** 一道题目，按 `type` 区分题型。 */
+export type SurveyQuestion =
+  | BooleanSurveyQuestion
+  | RatingSurveyQuestion
+  | SingleChoiceSurveyQuestion
+  | MultipleChoiceSurveyQuestion
+  | TextSurveyQuestion
+
+/** 一道题的答案；null 与 undefined 视为没答。 */
+export type SurveyAnswer = boolean | number | string | string[] | null | undefined
+
+/** 以题目 `key` 为键的答案。 */
+export type SurveyAnswers = Record<string, SurveyAnswer>
+
+/** 自动展示的触发条件。 */
+export type SurveyTrigger = {
+  /** `manual` 只能由应用主动取；`startup` 启动时；`event` 收到指定事件时。 */
+  type: "manual" | "startup" | "event"
+  /** 触发事件名，仅 `event` 有值。 */
+  event: string | null
+  /** 第几次命中起展示，1..100。 */
+  count: number
+  /** 事件属性须全部等于这里的值，最多 5 个键。 */
+  properties: Record<string, string | number | boolean> | null
+  /** 命中后等多少秒再展示，0..600。 */
+  delay_seconds: number
+}
+
+/** 一道题的译文，留空的字段回落默认文案。 */
+export type SurveyQuestionTranslation = {
+  title?: string | null
+  description?: string | null
+  true_label?: string | null
+  false_label?: string | null
+  min_label?: string | null
+  max_label?: string | null
+  placeholder?: string | null
+  /** 以选项 `key` 为键的选项文案。 */
+  options?: Record<string, string>
+}
+
+/** 某个语言下的调查文案，留空的字段回落默认文案。 */
+export type SurveyTranslation = {
+  locale: string
+  title: string | null
+  description: string | null
+  /** 以题目 `key` 为键。 */
+  questions: Record<string, SurveyQuestionTranslation> | null
+}
+
+/** 写入译文时用：除语言外都可省略，但不能全省。 */
+export type SurveyTranslationInput = Partial<SurveyTranslation> & { locale: string }
+
+/** 管理端看到的一条调查。 */
+export type SurveyItem = {
+  id: string
+  key: string
+  title: string
+  description: string | null
+  status: SurveyStatus
+  questions: SurveyQuestion[]
+  trigger: SurveyTrigger
+  /** 投放平台，空数组表示不限。 */
+  platforms: Platform[]
+  /** 投放版本范围下界（含），null 表示该端不限。 */
+  min_comparable_version: string | null
+  /** 投放版本范围上界（含），null 表示该端不限。 */
+  max_comparable_version: string | null
+  /** 投放语言，空数组表示不限。 */
+  locales: string[]
+  /** 投放国家（ISO 3166-1 alpha-2），空数组表示不限。 */
+  countries: string[]
+  /** 抽样比例，1..100。 */
+  sample_percent: number
+  /** 收满多少份自动结束，null 表示不限。 */
+  max_responses: number | null
+  starts_at: number | null
+  ends_at: number | null
+  response_count: number
+  /** 发布过的调查为 true，此后只能改题目文案。 */
+  questions_locked: boolean
+  translations: SurveyTranslation[]
+  /** 首次发布时间；从未发布为 null。 */
+  published_at: number | null
+  created_at: number
+  updated_at: number
+}
+
+/** 一道题的统计。 */
+export type SurveyQuestionResult = {
+  key: string
+  type: SurveyQuestion["type"]
+  title: string
+  /** 回答了这道题的份数。 */
+  answered: number
+  /** 平均分，仅评分题。 */
+  average: number | null
+  /** 净推荐值，仅 0 到 10 分的评分题。 */
+  nps: number | null
+  /** 各选项的份数，没人选的也在内；文本题为空数组。 */
+  distribution: Array<{ value: string | number | boolean; label: string; count: number }>
+}
+
+/** 调查的回收情况与统计。 */
+export type SurveyResults = {
+  survey_id: string
+  total_responses: number
+  /** 展示过的人数。 */
+  shown: number
+  /** 关闭未答的人数。 */
+  dismissed: number
+  questions: SurveyQuestionResult[]
+  /** 可用于筛选的取值，不受当前筛选影响。 */
+  dimensions: {
+    platforms: Array<{ value: string; count: number }>
+    app_versions: Array<{ value: string; count: number }>
+    countries: Array<{ value: string; label: string; count: number }>
+  }
+}
+
+/** 答卷的来源信息与答案。 */
+type SurveyResponseBase = {
+  answers: Record<string, boolean | number | string | string[]>
+  locale: string | null
+  app_version: string | null
+  platform: Platform | null
+  platform_version: string | null
+  country_code: string | null
+  country_name: string | null
+  region_name: string | null
+  created_at: number
+}
+
+/** 一份答卷。 */
+export type SurveyResponseItem = SurveyResponseBase & {
+  id: string
+  distinct_id: string
+}
+
+/** 数据主体导出里的一份答卷。 */
+export type SurveySubjectResponse = SurveyResponseBase & {
+  survey_id: string
+  survey_key: string
 }
 
 // ---- 条款文档 ----
@@ -510,6 +731,8 @@ export type AnnouncementListResponse = ListResponse<AnnouncementItem>
 export type FeedbackListResponse = ListResponse<FeedbackItem>
 export type LogListResponse = ListResponse<LogItem>
 export type EventDefinitionListResponse = ListResponse<EventDefinitionItem>
+export type SurveyListResponse = ListResponse<SurveyItem>
+export type SurveyResponseListResponse = ListResponse<SurveyResponseItem>
 
 export type CheckUpdateResponse = {
   should_update: boolean
@@ -867,6 +1090,8 @@ export type CreateProjectInput = {
   event_allowlist_enabled?: boolean
   /** 单个来源地址每天能带进来的新匿名标识数，0..100000，0 表示不限，默认 200。 */
   event_new_ids_per_ip_daily?: number
+  /** 同一使用者两次自动展示调查的最小间隔天数，0..365，0 表示不限，默认 7。 */
+  survey_cooldown_days?: number
   /**
    * 项目名称与描述的译文。传了就整体替换全部译文，空数组即清空；不传则不动。
    * 语言必须先在项目里注册（同义标签同样算命中），否则整个请求 400。
@@ -964,6 +1189,68 @@ export type UpdateEventDefinitionInput = {
   description?: string
   archived?: boolean
 }
+
+// ---- 快速调查的请求 ----
+
+/** 把题型自己的字段改成可省略，省略时用服务端默认值。 */
+type SurveyQuestionDraft<T extends SurveyQuestion, K extends keyof T> = Pick<T, K> & Partial<T>
+
+/** 创建 / 更新调查时的题目，按 `type` 区分题型。 */
+export type SurveyQuestionInput =
+  | SurveyQuestionDraft<BooleanSurveyQuestion, "key" | "type" | "title">
+  | SurveyQuestionDraft<RatingSurveyQuestion, "key" | "type" | "title">
+  | SurveyQuestionDraft<SingleChoiceSurveyQuestion, "key" | "type" | "title" | "options">
+  | SurveyQuestionDraft<MultipleChoiceSurveyQuestion, "key" | "type" | "title" | "options">
+  | SurveyQuestionDraft<TextSurveyQuestion, "key" | "type" | "title">
+
+/** 触发条件，除类型外都可省略；`event` 类型必须给事件名。 */
+export type SurveyTriggerInput = Partial<SurveyTrigger> & Pick<SurveyTrigger, "type">
+
+export type CreateSurveyInput = {
+  /** 调查标识，小写字母、数字、下划线与连字符，项目内唯一。 */
+  key: string
+  title: string
+  description?: string | null
+  /** 创建时只能是 `draft`（默认）或 `active`。 */
+  status?: SurveyStatus
+  /** 1 到 3 道题。 */
+  questions: SurveyQuestionInput[]
+  /** 默认 `manual`。 */
+  trigger?: SurveyTriggerInput
+  platforms?: Platform[]
+  min_comparable_version?: string | null
+  max_comparable_version?: string | null
+  /** 语言必须先在项目里注册。 */
+  locales?: string[]
+  countries?: string[]
+  sample_percent?: number
+  max_responses?: number | null
+  starts_at?: number | null
+  ends_at?: number | null
+  /** 传了就整体替换全部译文，空数组即清空；语言必须先在项目里注册。 */
+  translations?: SurveyTranslationInput[]
+}
+
+export type UpdateSurveyInput = Partial<CreateSurveyInput>
+
+export type ListSurveysOptions = PageOptions & {
+  status?: SurveyStatus
+  /** 按标题或标识搜索。 */
+  search?: string
+}
+
+/** 统计与答卷明细共用的筛选项。 */
+export type SurveyResultsOptions = {
+  platform?: Platform
+  app_version?: string
+  country_code?: string
+  /** 提交时间下界（Unix 秒）。 */
+  start_time?: number
+  /** 提交时间上界（Unix 秒）。 */
+  end_time?: number
+}
+
+export type ListSurveyResponsesOptions = SurveyResultsOptions & PageOptions
 
 // ---- 事件分析 ----
 

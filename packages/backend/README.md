@@ -32,5 +32,6 @@ Implemented modules:
 - `announcements`: admin CRUD + pagination
 - `feedbacks`: public create + admin query/update/delete
 - `logs`: public upload + admin query with level/time filters
+- `surveys`: in-app quick surveys; public eligibility list + response submit, admin CRUD + results
 
 Planned next milestones continue from the root `TODO`, including auth module, OpenAPI alignment and broader test coverage.

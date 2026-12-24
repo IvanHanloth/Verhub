@@ -1,6 +1,13 @@
 import { VerhubError } from "./errors"
 import { compact, type HttpClient } from "./http"
 import { analyticsNamespace, EventQueue, type AnalyticsOptions } from "./analytics"
+import {
+  SurveyManager,
+  type Survey,
+  type SurveyHandler,
+  type SurveyOptions,
+  type SurveyRegistration,
+} from "./surveys"
 import type {
   AnnouncementItem,
   AnnouncementListResponse,
@@ -33,6 +40,15 @@ import type {
  */
 export class PublicApi {
   private queue: EventQueue | null = null
+  /** 用过的全部队列，按命名空间索引。 */
+  private readonly queues = new Map<string, EventQueue>()
+  /** 首次使用调查时才建立。 */
+  private surveys: SurveyManager | null = null
+  private readonly surveyRegistration: SurveyRegistration = {
+    handler: null,
+    options: {},
+    startedProjects: new Set(),
+  }
 
   /**
    * @param http 底层 HTTP 客户端
@@ -41,7 +57,16 @@ export class PublicApi {
   constructor(
     private readonly http: HttpClient,
     private readonly analytics: AnalyticsOptions = {},
-  ) {}
+  ) {
+    http.onProjectKeyChange(() => {
+      if (this.queue) {
+        this.events().scheduleFlush()
+      }
+      if (this.surveys) {
+        void this.surveyManager().start()
+      }
+    })
+  }
 
   /**
    * @param options 语言偏好。命中项目注册的语言且该语言译文填了对应字段时，
@@ -222,21 +247,25 @@ export class PublicApi {
    */
   track(name: string, properties?: Record<string, unknown>): void {
     this.events().track(name, properties)
+    this.surveys?.onEvent(name, properties)
   }
 
-  /** 立即发送队列里的所有事件。退出前调用可以避免丢掉最后一批。 */
-  flush(): Promise<void> {
-    return this.events().flush()
+  /** 立即发送队列里的所有事件与待补发的调查答卷。退出前调用可以避免丢掉最后一批。 */
+  async flush(): Promise<void> {
+    await Promise.all([this.events().flush(), this.surveys?.drain()])
   }
 
-  /** 停止采集、丢弃待发队列、删除本地匿名标识，并把退出标记写入本地。 */
+  /** 停止采集、丢弃待发队列、删除本地匿名标识与调查记录，并把退出标记写入本地。 */
   optOut(): void {
     this.events().optOut()
+    this.surveys?.wipe()
   }
 
   /** 撤销退出，并生成一个新的匿名标识。 */
   optIn(): void {
     this.events().optIn()
+    this.surveys?.resetIdentity()
+    void this.surveys?.start()
   }
 
   /** 当前是否处于退出状态。 */
@@ -249,16 +278,19 @@ export class PublicApi {
    */
   grantConsent(): void {
     this.events().grantConsent()
+    void this.surveys?.start()
   }
 
   /** 撤回同意，等价于 optOut() 并回到未同意状态。 */
   revokeConsent(): void {
     this.events().revokeConsent()
+    this.surveys?.wipe()
   }
 
   /** 换一个新的匿名标识，切断与既往事件序列的关联。保持采集开启。 */
   resetIdentity(): void {
     this.events().resetIdentity()
+    this.surveys?.resetIdentity()
   }
 
   /** 当前的匿名标识；未采集状态下为 null。 */
@@ -266,8 +298,52 @@ export class PublicApi {
     return this.events().currentDistinctId()
   }
 
+  // ---- 快速调查 ----
+
   /**
-   * 导出本机匿名标识下的全部事件明细（GDPR Art.15 / Art.20）。
+   * 登记调查的展示回调。满足后台设定的触发条件时，SDK 把调查交给回调，由你显示出来。
+   *
+   * 登记一次即可，再次调用会替换之前的回调。每条调查对每个使用者最多自动展示一次。
+   * 采集未激活（未同意、已退出等）时不会触发，激活后自动开始。
+   *
+   * ```ts
+   * client.public.onSurvey((survey) => {
+   *   showDialog(survey, {
+   *     onSubmit: (answers) => survey.submit(answers),
+   *     onClose: () => survey.dismiss(),
+   *   })
+   * })
+   * ```
+   *
+   * @param handler 展示调查的回调；传 null 取消登记
+   * @param options 语言与应用版本，省略的项沿用上一次给的值
+   */
+  onSurvey(handler: SurveyHandler | null, options: SurveyOptions = {}): void {
+    this.surveyRegistration.handler = handler
+    this.mergeSurveyOptions(options)
+    if (handler) {
+      void this.surveyManager().start()
+    } else {
+      this.surveys?.cancelWaiting()
+    }
+  }
+
+  /**
+   * 主动取一条调查，适合放在「参与调查」按钮后面。不受自动展示的间隔与次数限制。
+   *
+   * 不会因网络问题抛错。
+   *
+   * @param key 后台填写的调查标识
+   * @param options 语言与应用版本，省略的项沿用上一次给的值
+   * @returns 可以展示的调查；已提交、已关闭、不符合投放条件或暂时取不到时为 null
+   */
+  getSurvey(key: string, options: SurveyOptions = {}): Promise<Survey | null> {
+    this.mergeSurveyOptions(options)
+    return this.surveyManager().get(key)
+  }
+
+  /**
+   * 导出本机匿名标识下的全部事件明细与调查答卷（GDPR Art.15 / Art.20）。
    *
    * @param distinctId 省略则用当前标识
    * @throws {VerhubError} 没有可用的匿名标识（未采集或已退出）
@@ -280,16 +356,29 @@ export class PublicApi {
   }
 
   /**
-   * 删除本机匿名标识下的全部事件明细（GDPR Art.17）。小时汇总不在删除范围内。
+   * 删除本机匿名标识下的全部事件明细与调查答卷（GDPR Art.17）。小时汇总不在删除范围内。
+   * 删的是本机标识时，成功后一并丢弃本地还没交上去的答卷。
    *
    * @param distinctId 省略则用当前标识
    * @throws {VerhubError} 没有可用的匿名标识（未采集或已退出）
    */
   deleteMyData(distinctId?: string): Promise<EventSubjectDeleteResponse> {
-    return this.http.request("DELETE", "/public/{projectKey}/events/me", {
-      pathParams: { projectKey: this.http.requireProjectKey() },
-      query: { distinct_id: this.requireDistinctId(distinctId) },
-    })
+    const projectKey = this.http.requireProjectKey()
+    const id = this.requireDistinctId(distinctId)
+    const queue = this.events()
+    const surveys = this.surveys
+    const request = async () => {
+      const result = await this.http.request<EventSubjectDeleteResponse>(
+        "DELETE",
+        "/public/{projectKey}/events/me",
+        { pathParams: { projectKey }, query: { distinct_id: id } },
+      )
+      if (queue.clearSurveyOutbox(id)) {
+        surveys?.clearOutbox()
+      }
+      return result
+    }
+    return surveys ? surveys.withoutResend(request) : request()
   }
 
   /**
@@ -309,8 +398,15 @@ export class PublicApi {
       properties?: Record<string, unknown>
     }>
   }): Promise<IngestEventsResponse> {
+    return this.postEvents(payload, this.http.requireProjectKey())
+  }
+
+  private postEvents(
+    payload: { app_version?: string; events: unknown[] },
+    projectKey: string,
+  ): Promise<IngestEventsResponse> {
     return this.http.request("POST", "/public/{projectKey}/events", {
-      pathParams: { projectKey: this.http.requireProjectKey() },
+      pathParams: { projectKey },
       body: compact({
         ...payload,
         app_version: payload.app_version ?? this.http.getAppVersion() ?? undefined,
@@ -318,27 +414,48 @@ export class PublicApi {
     })
   }
 
+  private mergeSurveyOptions(options: SurveyOptions): void {
+    const { locale, version } = options
+    Object.assign(this.surveyRegistration.options, compact({ locale, version }))
+  }
+
+  /** 取当前项目的调查管理器；项目或本地状态的命名空间变化时重建，回调与选项保留。 */
+  private surveyManager(): SurveyManager {
+    const queue = this.events()
+    const projectKey = this.http.getProjectKey()
+    if (!this.surveys?.boundTo(queue, projectKey)) {
+      this.surveys?.dispose()
+      this.surveys = new SurveyManager(this.http, queue, projectKey, this.surveyRegistration)
+    }
+    return this.surveys
+  }
+
   /**
-   * 首次访问时才建队列，命名空间变化时丢弃重建。
+   * 当前项目的事件队列，首次访问时才建，每个命名空间一个。
    *
-   * 旧命名空间攒下的事件留在它自己的存储位置，下次绑定回去时补发。
+   * 换绑后旧项目的事件留在原处，绑定回去时补发。
    */
   private events(): EventQueue {
     const namespace =
       this.analytics?.namespace ??
       analyticsNamespace(this.http.getBaseUrl(), this.http.getProjectKey())
 
-    if (this.queue && this.queue.namespace !== namespace) {
-      this.queue = null
+    if (this.queue?.namespace === namespace) {
+      return this.queue
     }
-    if (!this.queue) {
-      this.queue = new EventQueue(
+    const known = this.queues.get(namespace)
+    known?.resume()
+    this.queue =
+      known ??
+      new EventQueue(
         namespace,
-        (payload) => this.ingestEvents(payload),
+        (payload, projectKey) =>
+          this.postEvents(payload, projectKey || this.http.requireProjectKey()),
         this.analytics,
-        (payload) => this.beaconEvents(payload),
+        (payload, projectKey) => this.beaconEvents(payload, projectKey),
+        () => this.http.getProjectKey(),
       )
-    }
+    this.queues.set(namespace, this.queue)
     return this.queue
   }
 
@@ -347,11 +464,10 @@ export class PublicApi {
    *
    * beacon 设不了请求头，平台与系统版本改走请求体。
    */
-  private beaconEvents(payload: {
-    distinct_id: string
-    session_id?: string
-    events: unknown[]
-  }): boolean {
+  private beaconEvents(
+    payload: { distinct_id: string; session_id?: string; events: unknown[] },
+    projectKey: string | undefined,
+  ): boolean {
     const nav = (
       globalThis as {
         navigator?: { sendBeacon?: (url: string, data: Blob) => boolean }
@@ -361,7 +477,6 @@ export class PublicApi {
       return false
     }
 
-    const projectKey = this.http.getProjectKey()
     if (!projectKey) {
       return false
     }

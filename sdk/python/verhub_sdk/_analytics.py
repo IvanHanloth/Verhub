@@ -1,8 +1,8 @@
 """
 事件采集的本地状态：匿名标识、退出标记与待发送队列。
 
-这是整个 SDK 里唯一会在设备上写入数据的部分；改动这里要同步更新
-《SDK 合规性文档》。
+快速调查（:mod:`verhub_sdk._surveys`）的本地状态也写在这里的存储里。除此之外 SDK 不在
+设备上写入数据；改动要同步更新《SDK 合规性文档》。
 
 同步与异步客户端各自持有一个队列实例：发送函数不同，其余逻辑走同一个基类。
 """
@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Protocol
 
 logger = logging.getLogger("verhub_sdk")
 
@@ -40,6 +40,9 @@ SERVER_BATCH_MAX = 50
 
 #: 重试退避的上限（秒）。
 MAX_BACKOFF = 60.0
+
+#: 快速调查的本地键：清单缓存、展示与关闭记录、待补发答卷。
+SURVEY_KEYS = ("survey_cache", "survey_state", "survey_outbox")
 
 
 class AnalyticsStorage(Protocol):
@@ -164,8 +167,29 @@ def _file_safe(namespace: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", namespace)[:96]
 
 
+#: 状态文件路径到锁的映射，见 :func:`_path_lock`。
+_path_locks: Dict[str, threading.Lock] = {}
+_path_locks_guard = threading.Lock()
+
+
+def _path_lock(path: Path) -> threading.Lock:
+    """
+    取状态文件的进程内锁，同一文件总是返回同一把。
+
+    :param path: 状态文件位置
+    :return: 该文件的锁
+    """
+    key = os.path.normcase(os.path.abspath(path))
+    with _path_locks_guard:
+        return _path_locks.setdefault(key, threading.Lock())
+
+
 class FileStorage:
-    """把状态写到用户状态目录的一个 JSON 文件里；目录不可写时退化成不持久化。"""
+    """
+    把状态写到用户状态目录的一个 JSON 文件里；目录不可写时退化成不持久化。
+
+    同一进程内指向同一文件的多个实例共用一把锁，可并发读写。
+    """
 
     def __init__(self, namespace: str, path: Optional[Path] = None) -> None:
         """
@@ -173,7 +197,7 @@ class FileStorage:
         :param path: 覆盖状态文件位置；省略则用各平台的常规用户状态目录
         """
         self._path = path or _default_state_path(namespace)
-        self._lock = threading.Lock()
+        self._lock = _path_lock(self._path)
 
     def _read_all(self) -> Dict[str, str]:
         try:
@@ -243,9 +267,25 @@ def _make_storage(
     return NullStorage()
 
 
+class _Batch(NamedTuple):
+    """从队列里取出的一批事件。"""
+
+    events: List[Dict[str, Any]]
+    payload: Dict[str, Any]
+    #: 要发往的项目；未绑定项目时为 ``None``。
+    project_key: Optional[str]
+
+
+def _comparable_key(project_key: Optional[str]) -> Optional[str]:
+    """用于比较的项目标识，与服务端一样忽略首尾空白与大小写；为空时为 ``None``。"""
+    return (project_key or "").strip().lower() or None
+
+
 class BaseEventQueue:
     """
     队列的共享逻辑：身份、会话、退出与同意、入队与裁剪、落盘与恢复。
+
+    事件只发往入队时绑定的项目；当前绑定的是别的项目时留在队列里。
 
     发送与定时由子类给出——同步版用后台线程，异步版用 asyncio 任务。
     """
@@ -262,6 +302,8 @@ class BaseEventQueue:
         max_queue_size: int = DEFAULT_MAX_QUEUE_SIZE,
         session_timeout: float = DEFAULT_SESSION_TIMEOUT,
         storage: Optional[AnalyticsStorage] = None,
+        project_key: Callable[[], Optional[str]] = lambda: None,
+        shared: bool = False,
     ) -> None:
         """
         :param namespace: 本地状态的命名空间，由 :func:`analytics_namespace` 算出
@@ -273,6 +315,8 @@ class BaseEventQueue:
         :param max_queue_size: 队列上限，超出丢最旧的
         :param session_timeout: 会话空闲多久换新（秒）
         :param storage: 自定义存储实现
+        :param project_key: 取当前绑定的项目
+        :param shared: 命名空间由调用方显式指定，可能由多个项目共用
         :raises ValueError: ``persistence`` 取值非法
         """
         if persistence not in ("device", "session", "none"):
@@ -288,10 +332,13 @@ class BaseEventQueue:
         self._max_queue_size = max_queue_size
         self._session_timeout = session_timeout
         self._storage = _make_storage(resolved, persistence, storage)
+        self._project_key = project_key
+        self._shared = shared
 
-        #: 本地状态的命名空间。调用方据此判断绑定项目变化后要不要重建队列。
+        #: 本地状态的命名空间。调用方据此判断绑定项目变化后要不要换队列。
         self.namespace = resolved
         self._prefix = f"verhub.analytics.{resolved}."
+        #: 待发事件。``project_key`` 是入队时绑定的项目，只用来判断归属，不随事件上报。
         self._queue: List[Dict[str, Any]] = []
         self._distinct_id: Optional[str] = None
         self._session_id: Optional[str] = None
@@ -300,6 +347,8 @@ class BaseEventQueue:
         self._closed = False
         self._lock = threading.Lock()
         self._consented = not require_consent
+        #: :meth:`track` 入队一条业务事件后的回调；:meth:`report` 不触发。
+        self.on_track: Optional[Callable[[str, Optional[Dict[str, Any]]], None]] = None
 
         self._opted_out = self._storage.read(self._prefix + "opt_out") == "1"
 
@@ -317,7 +366,7 @@ class BaseEventQueue:
         return self._opted_out
 
     def opt_out(self) -> None:
-        """停止采集、丢弃待发队列、删除本地匿名标识，并把退出标记写入本地。"""
+        """停止采集、丢弃待发队列、删除本地匿名标识与调查数据，并把退出标记写入本地。"""
         with self._lock:
             self._opted_out = True
             self._consented = not self._require_consent
@@ -326,6 +375,7 @@ class BaseEventQueue:
             self._session_id = None
         self._storage.remove(self._prefix + "distinct_id")
         self._storage.remove(self._prefix + "queue")
+        self._discard(*SURVEY_KEYS)
         self._storage.write(self._prefix + "opt_out", "1")
 
     def opt_in(self) -> None:
@@ -336,9 +386,16 @@ class BaseEventQueue:
         self.reset_identity()
 
     def grant_consent(self) -> None:
-        """``require_consent`` 模式下开闸。在此之前不会有任何字节写入设备。"""
+        """
+        ``require_consent`` 模式下开闸。在此之前不会有任何字节写入设备。
+
+        上次同意后没发完的事件此时读回队列。
+        """
         with self._lock:
             self._consented = True
+        if not self._opted_out:
+            self._restore_queue()
+        self.refresh()
 
     def revoke_consent(self) -> None:
         """撤回同意，等价于 :meth:`opt_out` 并回到未同意状态。"""
@@ -346,12 +403,50 @@ class BaseEventQueue:
         with self._lock:
             self._consented = False
 
+    def resume(self) -> None:
+        """
+        换绑到别的项目后又换绑回来：``require_consent`` 模式需重新同意，并重读本地状态，
+        其他进程可能改过。
+        """
+        opted_out = self._storage.read(self._prefix + "opt_out") == "1"
+        with self._lock:
+            self._consented = not self._require_consent
+            if opted_out and not self._opted_out:
+                self._opted_out = True
+                self._queue = []
+                self._distinct_id = None
+                self._session_id = None
+            if self._persistence == "device":
+                self._distinct_id = None
+        if not self._opted_out:
+            self._restore_queue()
+
+    def refresh(self) -> None:
+        """有可发的事件而没排定时发送时，排一次。"""
+        self._schedule(self._flush_interval)
+
     def reset_identity(self) -> None:
         """换一个新的匿名标识，切断与既往事件序列的关联。"""
         with self._lock:
             self._distinct_id = None
             self._session_id = None
         self._storage.remove(self._prefix + "distinct_id")
+        self._discard("survey_cache", "survey_outbox")
+
+    def _discard(self, *keys: str) -> None:
+        """删掉确实存在的键。"""
+        for key in keys:
+            if self._storage.read(self._prefix + key) is not None:
+                self._storage.remove(self._prefix + key)
+
+    def owns(self, distinct_id: str) -> bool:
+        """``distinct_id`` 是否为当前的匿名标识；不会顺带生成一个。"""
+        current = self._distinct_id or self._storage.read(self._prefix + "distinct_id")
+        return current == distinct_id
+
+    def discard_answers(self) -> None:
+        """删掉本地待补发的调查答卷。"""
+        self._discard("survey_outbox")
 
     def current_distinct_id(self) -> Optional[str]:
         """当前的匿名标识；未采集状态下返回 ``None``，且不会顺带生成一个。"""
@@ -359,8 +454,40 @@ class BaseEventQueue:
 
     # ---- 入队 ----
 
-    def _enqueue(self, name: str, properties: Optional[Dict[str, Any]]) -> bool:
-        """入队一条事件，返回是否已经攒够一批。未采集状态下返回 ``False``。"""
+    def _schedule(self, delay: float) -> None:
+        """排一次 ``delay`` 秒后的发送，由子类实现。"""
+        raise NotImplementedError
+
+    def _cancel_timer(self) -> None:
+        """取消已排的发送，由子类实现。"""
+        raise NotImplementedError
+
+    def report(
+        self, name: str, properties: Optional[Dict[str, Any]], project_key: Optional[str]
+    ) -> None:
+        """
+        入队一条 SDK 自己的事件，立即返回；攒够一批时也只排定时发送，不在当前调用里发。
+
+        :param name: 事件名
+        :param properties: 事件属性
+        :param project_key: 事件所属的项目
+        """
+        full = self._enqueue(name, properties, project_key)
+        if full:
+            self._cancel_timer()
+        self._schedule(0.0 if full else self._flush_interval)
+
+    def _entered(self, name: str, properties: Optional[Dict[str, Any]]) -> bool:
+        """入队一条业务事件并通知 :attr:`on_track`，返回是否已经攒够一批。"""
+        full = self._enqueue(name, properties, self._project_key())
+        if self.on_track is not None:
+            self.on_track(name, properties)
+        return full
+
+    def _enqueue(
+        self, name: str, properties: Optional[Dict[str, Any]], project_key: Optional[str]
+    ) -> bool:
+        """入队一条属于 ``project_key`` 的事件，返回是否已经攒够一批；未采集时为 ``False``。"""
         if not self.active():
             return False
 
@@ -371,38 +498,49 @@ class BaseEventQueue:
         }
         if properties:
             event["properties"] = properties
+        owner = _comparable_key(project_key)
+        if owner:
+            event["project_key"] = owner
 
         with self._lock:
             self._queue.append(event)
             if len(self._queue) > self._max_queue_size:
                 del self._queue[: len(self._queue) - self._max_queue_size]
             self._touch_session()
-            full = len(self._queue) >= self._batch_size
+            full = len(self._sendable(project_key)) >= self._batch_size
 
         self._persist_queue()
         return full
 
-    def _take_batch(self) -> Optional[Dict[str, Any]]:
-        """取出下一批待发送的载荷；没有可发的返回 ``None``。"""
+    def _sendable(self, project_key: Optional[str]) -> List[Dict[str, Any]]:
+        """可以发往 ``project_key`` 的事件，没有归属的可以发往任意项目。调用方持锁。"""
+        allowed = (None, _comparable_key(project_key))
+        return [event for event in self._queue if event.get("project_key") in allowed]
+
+    def _take_batch(self) -> Optional[_Batch]:
+        """取出下一批待发送的事件；没有可发的返回 ``None``。"""
         distinct_id = self._identity() if self.active() else None
         if not distinct_id:
             return None
 
         with self._lock:
-            if not self._queue:
+            project_key = self._project_key()
+            batch = self._sendable(project_key)[: self._batch_size]
+            if not batch:
                 return None
-            batch = self._queue[: self._batch_size]
             session_id = self._session_id
 
-        payload: Dict[str, Any] = {"distinct_id": distinct_id, "events": batch}
+        events = [{k: v for k, v in event.items() if k != "project_key"} for event in batch]
+        payload: Dict[str, Any] = {"distinct_id": distinct_id, "events": events}
         if session_id:
             payload["session_id"] = session_id
-        return payload
+        return _Batch(batch, payload, project_key)
 
-    def _commit(self, sent: int) -> None:
+    def _commit(self, sent: List[Dict[str, Any]]) -> None:
         """一批发送成功后从队列里摘掉。"""
+        done = {id(event) for event in sent}
         with self._lock:
-            del self._queue[:sent]
+            self._queue = [event for event in self._queue if id(event) not in done]
             self._failures = 0
         self._persist_queue()
 
@@ -413,9 +551,10 @@ class BaseEventQueue:
             failures = self._failures
         return min(self._flush_interval * 2 ** (failures - 1), MAX_BACKOFF)
 
-    def _pending(self) -> int:
+    def _idle(self) -> bool:
+        """当前没有可发的事件。"""
         with self._lock:
-            return len(self._queue)
+            return not self.active() or not self._sendable(self._project_key())
 
     # ---- 内部 ----
 
@@ -452,7 +591,7 @@ class BaseEventQueue:
         self._storage.write(self._prefix + "queue", snapshot)
 
     def _restore_queue(self) -> None:
-        """启动时把上次没发出去的事件读回来。"""
+        """把本地保存的待发事件并入队列。"""
         if self._persistence != "device":
             return
         raw = self._storage.read(self._prefix + "queue")
@@ -463,9 +602,18 @@ class BaseEventQueue:
         except ValueError:
             self._storage.remove(self._prefix + "queue")
             return
-        if isinstance(parsed, list) and parsed:
+        if isinstance(parsed, list):
+            events = [event for event in parsed if isinstance(event, dict)]
+            # 默认命名空间只属于一个项目，旧版 SDK 留下的事件没有标记，在这里补上。
+            owner = None if self._shared else _comparable_key(self._project_key())
+            if owner:
+                for event in events:
+                    event.setdefault("project_key", owner)
             with self._lock:
-                self._queue = parsed[-self._max_queue_size :]
+                # 同一条事件保留内存里的对象：发送中的批次按对象摘除。
+                known = {event.get("event_id"): event for event in self._queue}
+                merged = [known.pop(event.get("event_id"), event) for event in events]
+                self._queue = [*merged, *known.values()][-self._max_queue_size :]
 
 
 class EventQueue(BaseEventQueue):
@@ -477,11 +625,11 @@ class EventQueue(BaseEventQueue):
     """
 
     def __init__(
-        self, namespace: str, send: Callable[[Dict[str, Any]], Any], **options: Any
+        self, namespace: str, send: Callable[[Dict[str, Any], Optional[str]], Any], **options: Any
     ) -> None:
         """
         :param namespace: 本地状态的命名空间，由 :func:`analytics_namespace` 算出
-        :param send: 实际发送函数，接收一个载荷字典
+        :param send: 实际发送函数，接收载荷字典与这批事件要发往的项目
         :param options: 其余采集配置，见 :class:`BaseEventQueue`
         """
         super().__init__(namespace, **options)
@@ -489,8 +637,7 @@ class EventQueue(BaseEventQueue):
         self._timer: Optional[threading.Timer] = None
         self._flush_lock = threading.Lock()
 
-        if self.active() and self._pending():
-            self._schedule(self._flush_interval)
+        self._schedule(self._flush_interval)
 
     def track(self, name: str, properties: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -501,14 +648,14 @@ class EventQueue(BaseEventQueue):
         :param name: 事件名
         :param properties: 自定义属性
         """
-        if self._enqueue(name, properties):
+        if self._entered(name, properties):
             self.flush()
         else:
             self._schedule(self._flush_interval)
 
     def flush(self) -> None:
         """
-        立即发送队列里的所有事件。
+        立即发送队列里属于当前项目的所有事件。
 
         失败的那一批留在队列里，按指数退避重排；已在发送中时直接返回。
         """
@@ -517,16 +664,16 @@ class EventQueue(BaseEventQueue):
         try:
             self._cancel_timer()
             while True:
-                payload = self._take_batch()
-                if payload is None:
+                batch = self._take_batch()
+                if batch is None:
                     return
                 try:
-                    self._send(payload)
+                    self._send(batch.payload, batch.project_key)
                 except Exception as exc:  # noqa: BLE001 - 采集失败不影响业务
                     logger.debug("verhub: 事件发送失败，稍后重试：%s", exc)
                     self._schedule(self._record_failure())
                     return
-                self._commit(len(payload["events"]))
+                self._commit(batch.events)
         finally:
             self._flush_lock.release()
 
@@ -537,7 +684,7 @@ class EventQueue(BaseEventQueue):
         self.flush()
 
     def _schedule(self, delay: float) -> None:
-        if self._closed or self._timer is not None or not self.active():
+        if self._closed or self._timer is not None or self._idle():
             return
         timer = threading.Timer(delay, self._on_timer)
         timer.daemon = True
@@ -565,11 +712,11 @@ class AsyncEventQueue(BaseEventQueue):
     """
 
     def __init__(
-        self, namespace: str, send: Callable[[Dict[str, Any]], Any], **options: Any
+        self, namespace: str, send: Callable[[Dict[str, Any], Optional[str]], Any], **options: Any
     ) -> None:
         """
         :param namespace: 本地状态的命名空间，由 :func:`analytics_namespace` 算出
-        :param send: 实际发送函数，接收一个载荷字典并返回协程
+        :param send: 实际发送函数，接收载荷字典与这批事件要发往的项目并返回协程
         :param options: 其余采集配置，见 :class:`BaseEventQueue`
         """
         super().__init__(namespace, **options)
@@ -584,14 +731,14 @@ class AsyncEventQueue(BaseEventQueue):
         :param name: 事件名
         :param properties: 自定义属性
         """
-        if self._enqueue(name, properties):
+        if self._entered(name, properties):
             await self.flush()
         else:
             self._schedule(self._flush_interval)
 
     async def flush(self) -> None:
         """
-        立即发送队列里的所有事件。
+        立即发送队列里属于当前项目的所有事件。
 
         失败的那一批留在队列里，按指数退避重排；已在发送中时直接返回。
         """
@@ -601,16 +748,16 @@ class AsyncEventQueue(BaseEventQueue):
         try:
             self._cancel_timer()
             while True:
-                payload = self._take_batch()
-                if payload is None:
+                batch = self._take_batch()
+                if batch is None:
                     return
                 try:
-                    await self._send(payload)
+                    await self._send(batch.payload, batch.project_key)
                 except Exception as exc:  # noqa: BLE001 - 采集失败不影响业务
                     logger.debug("verhub: 事件发送失败，稍后重试：%s", exc)
                     self._schedule(self._record_failure())
                     return
-                self._commit(len(payload["events"]))
+                self._commit(batch.events)
         finally:
             self._flushing = False
 
@@ -621,7 +768,7 @@ class AsyncEventQueue(BaseEventQueue):
         await self.flush()
 
     def _schedule(self, delay: float) -> None:
-        if self._closed or self._timer is not None or not self.active():
+        if self._closed or self._timer is not None or self._idle():
             return
         try:
             loop = asyncio.get_running_loop()

@@ -290,8 +290,8 @@ VerhubClient(base_url, "verhub", analytics={
 
 ### 本地存储
 
-这是整个 SDK 里**唯一**会在设备上写入数据的能力。其余能力（查询、检查更新、反馈、
-日志）仍然一个字节都不落盘。
+整个 SDK 里只有事件采集与[快速调查](#快速调查)会在设备上写入数据。其余能力（查询、
+检查更新、反馈、日志）一个字节都不落盘。
 
 | 平台    | 位置                                                                  |
 | ------- | --------------------------------------------------------------------- |
@@ -299,13 +299,16 @@ VerhubClient(base_url, "verhub", analytics={
 | macOS   | `~/Library/Application Support/verhub-sdk/<命名空间>.json`            |
 | Linux   | `$XDG_STATE_HOME/verhub-sdk/<命名空间>.json`，未设则 `~/.local/state` |
 
-每个命名空间一个文件，文件里三个键：
+每个命名空间一个文件，文件里这些键（后三个只有用了快速调查才有）：
 
-| 键            | 内容                  |
-| ------------- | --------------------- |
-| `distinct_id` | 匿名标识，随机 UUIDv4 |
-| `queue`       | 待发送事件            |
-| `opt_out`     | 退出标记，值为 `"1"`  |
+| 键              | 内容                                         |
+| --------------- | -------------------------------------------- |
+| `distinct_id`   | 匿名标识，随机 UUIDv4                        |
+| `queue`         | 待发送事件                                   |
+| `opt_out`       | 退出标记，值为 `"1"`                         |
+| `survey_cache`  | 调查内容缓存                                 |
+| `survey_state`  | 已展示与已关闭的调查、触发次数、上次弹出时间 |
+| `survey_outbox` | 待补发的调查答卷，最多 20 份                 |
 
 **匿名标识是随机数，不含任何设备特征**，也不读取设备上的既有标识（序列号、MAC、
 广告 ID）。它只在本应用本实例内有效，跨应用、跨设备都识别不出同一个人。存在的唯一
@@ -329,14 +332,15 @@ VerhubClient(base_url, "verhub", analytics={"namespace": "my-app"})
 写入是「先写临时文件再 `os.replace`」，进程中途退出不会留下损坏的状态文件。同一命名
 空间下两个进程同时写仍是后写者赢——事件带幂等键，最坏结果是重发（服务端去重）。
 
-`set_project_key()` 换绑项目后，队列会按新命名空间重建；旧项目攒下的事件留在它自己的
-文件里等下次补发，**不会**被错发进新项目。
+`set_project_key()` 换绑项目后，旧项目还没发完的事件留在本地，绑定回去时补发，**不会**
+错发进新项目，多个项目共用一个 `namespace` 时也一样。想尽量在换绑前发完，先调 `flush()`。
 
 目录不可写时静默退回内存：采集不该因为存不下标识就整个失效，但也不会假装落了盘。
 用 `storage=` 可以接管持久化位置。
 
 `persistence` 控制落盘程度：`"device"`（默认，重启后仍是同一标识）、`"session"`
-（只在内存里，重启即换新）、`"none"`（完全不生成持久标识，也不落盘）。
+（只在内存里，重启即换新）、`"none"`（完全不生成持久标识，也不落盘）。对快速调查的
+影响见[注意事项](#注意事项)。
 
 ### 退出与同意
 
@@ -348,7 +352,8 @@ client.public.reset_identity()  # 继续采集但换新标识，切断与既往�
 client.public.distinct_id       # 当前标识；未采集状态下为 None
 ```
 
-`opt_out()` 会**删掉** `distinct_id` 与 `queue`，同时**写入** `opt_out`。退出标记
+`opt_out()` 会**删掉** `distinct_id`、`queue` 与三个调查键，同时**写入** `opt_out`。
+`reset_identity()` 会换掉 `distinct_id` 并删掉 `survey_cache` 与 `survey_outbox`。退出标记
 本身必须落盘，否则重启即失效——存「用户已拒绝」这个事实是执行用户选择所必需的，
 不在需要同意的范围内。
 
@@ -381,8 +386,225 @@ client.public.delete_my_data()   # 删除（Art.17）
 `client.admin.delete_event_subject(distinct_id)`——用户往往通过客服而不是应用内
 按钮提出请求。
 
-删除范围是事件明细与日活去重记录；**小时汇总不删**。它只保存计数、不含任何标识符、
-精度为自然小时，无法回溯到具体设备或还原访问序列，属于匿名数据。
+导出的内容是事件明细与调查答卷。删除范围是事件明细、日活去重记录与调查答卷，删的是
+本机当前标识时，本地还没送达的答卷也一并删除。**小时汇总不删**：它只保存计数、不含任何
+标识符、精度为自然小时，无法回溯到具体设备或还原访问序列，属于匿名数据。
+
+## 快速调查
+
+在应用里弹一个 1 到 3 题的小调查，答案直接进 Verhub 后台。什么时候弹、弹给谁都在后台设置，
+你只负责把题目画出来。
+
+### 三步接入
+
+1. 在后台「快速调查」里新建一条调查并发布。
+2. 程序启动时调一次 `on_survey`，该弹的时候 SDK 会把调查交给你的函数。
+3. 用户提交时调 `survey.submit(answers)`，关掉时调 `survey.dismiss()`。
+
+```python
+client.public.on_survey(show_survey)        # show_survey(survey) 由你实现
+client.public.on_survey(show_survey, locale="zh-CN", version="1.2.0")   # 可选：语言与应用版本
+client.public.on_survey(None)               # 不再接收
+```
+
+`version` 省略时取 `app_identifier` 里的版本。后台按语言或版本定向的调查，只有报了对应
+信息才会收到。
+
+### 完整示例
+
+改掉前两行的地址与项目 key 就能运行，五种题型都支持：
+
+```python
+import queue
+
+from verhub_sdk import VerhubApiError, VerhubClient
+
+BASE_URL = "https://verhub.example.com/api/v1"
+PROJECT_KEY = "verhub"
+
+
+def ask(question):
+    """在终端里问一道题，返回答案；直接回车表示不答。"""
+    kind = question["type"]
+    print(f"\n{question['title']}{' *' if question['required'] else ''}")
+    if question["description"]:
+        print(question["description"])
+
+    if kind == "boolean":
+        yes = question["true_label"] or "是"
+        no = question["false_label"] or "否"
+        raw = input(f"y = {yes}，n = {no}：").strip().lower()
+        return {"y": True, "n": False}.get(raw)
+
+    if kind == "rating":
+        low = f"{question['min']} {question['min_label'] or ''}".strip()
+        high = f"{question['max']} {question['max_label'] or ''}".strip()
+        raw = input(f"打分（{low} ~ {high}）：").strip()
+        return int(raw) if raw.isdigit() else None
+
+    if kind in ("single_choice", "multiple_choice"):
+        options = question["options"]
+        for number, option in enumerate(options, 1):
+            print(f"  {number}. {option['label']}")
+        many = kind == "multiple_choice"
+        raw = input("输入序号（多选用空格隔开）：" if many else "输入序号：").split()
+        keys = [options[int(n) - 1]["key"] for n in raw if n.isdigit() and 0 < int(n) <= len(options)]
+        return keys if many else (keys[0] if keys else None)
+
+    return input(f"{question['placeholder'] or '请输入'}：").strip()
+
+
+def show_survey(survey):
+    """展示一条调查，答完提交，按 Ctrl+C 关闭。"""
+    print(f"\n=== {survey.title} ===")
+    if survey.description:
+        print(survey.description)
+    try:
+        while True:
+            answers = {q["key"]: ask(q) for q in survey.questions}
+            try:
+                survey.submit(answers)
+                print("感谢反馈！")
+                return
+            except VerhubApiError as exc:
+                print(f"没能提交：{exc.message}")
+                if exc.status != 400:          # 400 是答案不合法，可以改正后重新提交
+                    return
+    except KeyboardInterrupt:
+        survey.dismiss()
+
+
+with VerhubClient(BASE_URL, PROJECT_KEY, app_identifier="MyApp/1.2.0") as client:
+    inbox = queue.Queue()
+    client.public.on_survey(inbox.put)         # SDK 在后台线程调用，这里只负责转交
+    client.public.track("app_opened")          # 触发条件设为事件 app_opened 的调查由它弹出
+    try:
+        show_survey(inbox.get(timeout=10))     # 回到主线程再展示
+    except queue.Empty:
+        print("暂时没有要弹的调查")
+```
+
+### 题型与答案
+
+`answers` 是 `{题目的 key: 答案值}`。每道题都有 `key`、`type`、`title`、`description`、
+`required`，另外按 `type` 带这些字段：
+
+| `type`            | 题型    | 其他字段                                                | 答案值               |
+| ----------------- | ------- | ------------------------------------------------------- | -------------------- |
+| `boolean`         | 是 / 否 | `true_label`、`false_label`（可能为 `None`）            | `True` / `False`     |
+| `rating`          | 评分    | `min`、`max`，`min_label`、`max_label`（可能为 `None`） | 整数，`min` 到 `max` |
+| `single_choice`   | 单选    | `options`：`[{"key", "label"}]`                         | 选项的 `key`         |
+| `multiple_choice` | 多选    | `options`，`max_selections`（`None` 表示不限）          | 选项 `key` 的列表    |
+| `text`            | 文本    | `max_length`，`placeholder`（可能为 `None`）            | 字符串               |
+
+没答的题不写，或者给 `None`。至少要答一题，`required` 的题必须答。
+
+### 主动入口
+
+想做一个「给我们提意见」按钮时，用后台里填写的调查 key 直接取：
+
+```python
+survey = client.public.get_survey("feature-vote")
+if survey is not None:
+    show_survey(survey)
+```
+
+没有资格、已经答过或关过、网络不通时返回 `None`，不抛错。它不受触发条件、调查间隔与
+「已经弹过」的限制。
+
+### 在 GUI 里用
+
+同步客户端在 SDK 的后台线程里调用你的函数，不能直接碰控件，先转回主线程：
+
+```python
+# tkinter：放进队列，主线程定时来取
+inbox = queue.Queue()
+client.public.on_survey(inbox.put)
+
+def poll():
+    while not inbox.empty():
+        open_dialog(inbox.get())
+    root.after(200, poll)
+
+poll()
+```
+
+```python
+# PySide6：信号会自动排队到窗口所在的线程
+class MainWindow(QMainWindow):
+    survey_ready = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.survey_ready.connect(self.open_dialog, Qt.ConnectionType.QueuedConnection)
+        client.public.on_survey(self.survey_ready.emit)
+```
+
+`submit()` 会等服务器返回，在主线程上调用会让界面停顿。把它交给
+[`client.background`](#pyside6-等-gui后台调用与主线程回调)：
+
+```python
+client.background.submit(survey.submit, answers, on_success=close_dialog, on_error=show_error)
+```
+
+### 异步客户端
+
+```python
+async def show_survey(survey):
+    answers = await open_dialog(survey)
+    if answers is None:
+        survey.dismiss()               # 普通方法，不用 await
+    else:
+        await survey.submit(answers)
+
+client.public.on_survey(show_survey)   # 普通方法，不用 await；传普通函数也可以
+survey = await client.public.get_survey("feature-vote")
+```
+
+`show_survey` 在调用 `on_survey` 时所在的事件循环里执行。在循环外注册也可以，会等到第一次
+`await client.public.track(...)`、`flush()` 或 `get_survey()` 时开始。
+
+### 什么时候会弹
+
+| 情况                                               | 会弹吗                           |
+| -------------------------------------------------- | -------------------------------- |
+| 触发方式为「启动时」                               | 会，每次启动检查一次             |
+| 触发方式为「事件发生时」，`track()` 达到设定的次数 | 会，次数跨重启累计               |
+| 触发方式为「主动入口」                             | 不会自动弹，用 `get_survey()` 取 |
+| 这条调查已经弹过，包括用户直接关掉的               | 不会，每人每条最多自动弹一次     |
+| 距离上次自动弹出不到后台设置的「调查间隔」         | 不会，间隔过后再次触发时才弹     |
+| 用户未同意或已退出采集                             | 不会，同意后自动开始             |
+
+没有弹出时按顺序检查：
+
+1. 后台里调查是「进行中」，且在起止时间内、答卷数没到上限。
+2. 平台、版本、语言、国家与采样比例把当前设备包含在内。
+3. 事件名与属性条件和 `track()` 的入参一致，属性值类型也要相同（`1` 与 `"1"` 不同）。
+4. 没有触发「已弹过」或「调查间隔」。
+5. 刚在后台改过：调查内容与「调查间隔」在本地保留约一小时，重启程序不会提前更新。
+6. 打开调试日志：`logging.getLogger("verhub_sdk").setLevel(logging.DEBUG)`。
+
+测试时想反复弹出：先在后台项目设置里把「调查间隔」改为 0，再执行下面两行并重启程序，即可
+当作新用户重来。未发送的事件与答卷会丢弃，匿名标识会换新。
+
+```python
+client.public.opt_out()
+client.public.opt_in()
+```
+
+### 注意事项
+
+- 你的函数抛出的异常只会记进 `verhub_sdk` 日志，不影响程序。
+- 断网或服务器暂时不可用时，`submit()` 照常返回，答卷存在本地，下次注册、取调查或
+  `flush()` 时自动补发。
+- `submit()` 在答案不合法（400）或被服务器以 403 等其他 4xx 拒绝时抛 `VerhubApiError`，
+  调用时要接住。
+- `persistence` 设为 `"session"` 或 `"none"` 时不记得上次的状态：「启动时」的调查每次启动都
+  可能再弹，没送达的答卷在退出时丢失。
+- `submit()` 成功后再调用、重复调用 `dismiss()` 都没有副作用；`dismiss()` 之后仍可 `submit()`。
+- 弹出、关闭、提交会自动上报为事件 `survey_shown`、`survey_dismissed`、`survey_submitted`，
+  不用自己 `track()`。
+- 后台线程不会阻止程序退出，主线程结束后未弹出的调查留到下次。
 
 ## 其他
 

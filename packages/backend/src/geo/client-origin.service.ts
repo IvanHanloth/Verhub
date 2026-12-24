@@ -1,13 +1,18 @@
 import { Injectable } from "@nestjs/common"
 import { Platform } from "@prisma/client"
 
-import { extractClientContext, type ClientRequestLike } from "../common/client-context"
+import {
+  extractClientContext,
+  extractClientIp,
+  extractUserAgent,
+  type ClientRequestLike,
+} from "../common/client-context"
 import {
   PLATFORM_HEADER,
   PLATFORM_VERSION_HEADER,
   resolvePlatform,
 } from "../stats/platform-detection"
-import { GeoLocationService } from "./geo-location.service"
+import { GeoLocationService, LOCAL_COUNTRY, UNKNOWN_COUNTRY } from "./geo-location.service"
 
 /**
  * The server-observed origin of one client submission, in the exact shape the
@@ -33,7 +38,7 @@ export type ClientOrigin = {
 }
 
 /** Request shape plus the fields an SDK may use to declare its platform. */
-type SubmissionRequest = ClientRequestLike & {
+export type SubmissionRequest = ClientRequestLike & {
   body?: { platform?: unknown; platform_version?: unknown }
   query?: { platform?: unknown; platform_version?: unknown }
 }
@@ -52,7 +57,7 @@ export class ClientOriginService {
   async describe(request: SubmissionRequest): Promise<ClientOrigin> {
     const { ip, userAgent } = extractClientContext(request)
     const geo = await this.geoLocationService.resolve(ip)
-    const { platform, platformVersion } = this.resolveClientPlatform(request, userAgent)
+    const { platform, platformVersion } = this.resolveClientPlatform(request)
 
     return {
       ip,
@@ -69,6 +74,12 @@ export class ClientOriginService {
     }
   }
 
+  /** 调用方所在国家的 ISO 3166-1 代码；解析不出或来自内网时为 null。 */
+  async resolveCountryCode(request: SubmissionRequest): Promise<string | null> {
+    const { countryCode } = await this.geoLocationService.resolve(extractClientIp(request))
+    return countryCode === UNKNOWN_COUNTRY || countryCode === LOCAL_COUNTRY ? null : countryCode
+  }
+
   /**
    * Declared platform wins over the User-Agent guess.
    *
@@ -76,10 +87,10 @@ export class ClientOriginService {
    * 与「平台：—」是两回事，前者会让人以为真的识别出了一个非主流平台。声明了
    * OTHERS 或带着 "harmonyos 4" 这类明细时照常记录。
    */
-  private resolveClientPlatform(
-    request: SubmissionRequest,
-    userAgent: string | null,
-  ): { platform: Platform | null; platformVersion: string | null } {
+  resolveClientPlatform(request: SubmissionRequest): {
+    platform: Platform | null
+    platformVersion: string | null
+  } {
     const declared =
       request.headers[PLATFORM_HEADER] ?? request.query?.platform ?? request.body?.platform
     const declaredVersion =
@@ -87,7 +98,11 @@ export class ClientOriginService {
       request.query?.platform_version ??
       request.body?.platform_version
 
-    const { platform, version } = resolvePlatform(declared, declaredVersion, userAgent)
+    const { platform, version } = resolvePlatform(
+      declared,
+      declaredVersion,
+      extractUserAgent(request),
+    )
 
     if (platform === Platform.OTHERS && !version) {
       return { platform: null, platformVersion: null }

@@ -82,6 +82,8 @@ class ProjectItem(_ProjectItemBase, total=False):
     #: 提交了语言偏好却没命中项目注册的语言时的提示，此时内容已回落默认值；
     #: 命中或没提交语言偏好时不带这个键。
     locale_message: str
+    #: 同一使用者两次自动弹出调查的最小间隔（天），0 表示不限，默认 7。仅管理接口返回。
+    survey_cooldown_days: int
 
 
 class VersionTranslation(TypedDict):
@@ -244,10 +246,32 @@ class EventSubjectRecord(TypedDict):
     platform_version: Optional[str]
 
 
-class EventSubjectExport(TypedDict):
+class SurveyResponseRecord(TypedDict):
+    """数据主体导出里的一份调查答卷。"""
+
+    survey_id: str
+    survey_key: str
+    #: ``{题目 key: 答案值}``。
+    answers: Dict[str, Any]
+    locale: Optional[str]
+    app_version: Optional[str]
+    platform: Optional[str]
+    platform_version: Optional[str]
+    country_code: Optional[str]
+    country_name: Optional[str]
+    region_name: Optional[str]
+    created_at: int
+
+
+class _EventSubjectExportBase(TypedDict):
     distinct_id: str
     total: int
     data: List[EventSubjectRecord]
+
+
+class EventSubjectExport(_EventSubjectExportBase, total=False):
+    #: 该标识提交过的调查答卷。旧服务端没有这个键。
+    survey_responses: List[SurveyResponseRecord]
 
 
 class ProjectListResponse(TypedDict):
@@ -726,10 +750,177 @@ class PurgeEventsResponse(TypedDict):
     deleted: int
 
 
-class EventSubjectDeleteResponse(TypedDict):
+class _EventSubjectDeleteResponseBase(TypedDict):
     success: bool
     #: 删除的事件明细条数。日活去重记录一并删除但不计入此数。
     deleted: int
+
+
+class EventSubjectDeleteResponse(_EventSubjectDeleteResponseBase, total=False):
+    #: 删除的调查答卷数。旧服务端没有这个键。
+    deleted_survey_responses: int
+
+
+# ---- 快速调查 ----
+
+
+class SurveyOption(TypedDict):
+    key: str
+    label: str
+
+
+class _SurveyQuestionBase(TypedDict):
+    key: str
+    #: ``boolean`` / ``rating`` / ``single_choice`` / ``multiple_choice`` / ``text``。
+    type: str
+    title: str
+
+
+class SurveyQuestion(_SurveyQuestionBase, total=False):
+    """调查题目。只带该题型相关的字段。"""
+
+    description: Optional[str]
+    required: bool
+    #: boolean：两个选项的文案。
+    true_label: Optional[str]
+    false_label: Optional[str]
+    #: rating：取值范围（含两端）与两端文案。
+    min: int
+    max: int
+    min_label: Optional[str]
+    max_label: Optional[str]
+    #: single_choice / multiple_choice：选项。
+    options: List[SurveyOption]
+    #: 选项是否按使用者打乱，仅管理接口返回。
+    shuffle: bool
+    #: multiple_choice：最多选几项，None 表示不限。
+    max_selections: Optional[int]
+    #: text：最大长度与占位提示。
+    max_length: int
+    placeholder: Optional[str]
+
+
+class SurveyTrigger(TypedDict, total=False):
+    #: ``manual``（只经 get_survey 取得）/ ``startup`` / ``event``。
+    type: str
+    #: 仅 event：事件名。
+    event: Optional[str]
+    #: 仅 event：第几次命中起弹出，1..100。
+    count: int
+    #: 仅 event：属性等值条件，最多 5 个键。
+    properties: Optional[Dict[str, Any]]
+    #: 命中后等待的秒数，0..600。
+    delay_seconds: int
+
+
+class SurveyTranslation(TypedDict, total=False):
+    """一份调查译文，留空的字段回落默认内容。"""
+
+    locale: str
+    title: Optional[str]
+    description: Optional[str]
+    #: ``{题目 key: {字段: 译文, "options": {选项 key: 文案}}}``。
+    questions: Optional[Dict[str, Any]]
+
+
+class SurveyItem(TypedDict):
+    id: str
+    key: str
+    title: str
+    description: Optional[str]
+    #: ``draft`` / ``active`` / ``paused`` / ``ended``。
+    status: str
+    questions: List[SurveyQuestion]
+    trigger: SurveyTrigger
+    platforms: List[Platform]
+    min_comparable_version: Optional[str]
+    max_comparable_version: Optional[str]
+    locales: List[str]
+    countries: List[str]
+    sample_percent: int
+    max_responses: Optional[int]
+    starts_at: Optional[int]
+    ends_at: Optional[int]
+    response_count: int
+    #: 发布过即为 True，此后题目只能改文案。
+    questions_locked: bool
+    translations: List[SurveyTranslation]
+    published_at: Optional[int]
+    created_at: int
+    updated_at: int
+
+
+class SurveyListResponse(TypedDict):
+    total: int
+    data: List[SurveyItem]
+
+
+class SurveyAnswerBucket(TypedDict):
+    #: 布尔、整数或选项 key。
+    value: Any
+    label: str
+    count: int
+
+
+class SurveyQuestionResult(TypedDict):
+    key: str
+    type: str
+    title: str
+    #: 回答了这道题的答卷数。
+    answered: int
+    #: 仅 rating。
+    average: Optional[float]
+    #: 仅 0 到 10 分的 rating。
+    nps: Optional[float]
+    #: 按定义顺序，未被选的补零；text 为空列表。
+    distribution: List[SurveyAnswerBucket]
+
+
+class _SurveyDimensionValueBase(TypedDict):
+    value: str
+    count: int
+
+
+class SurveyDimensionValue(_SurveyDimensionValueBase, total=False):
+    #: 仅国家维度。
+    label: str
+
+
+class SurveyResultDimensions(TypedDict):
+    platforms: List[SurveyDimensionValue]
+    app_versions: List[SurveyDimensionValue]
+    countries: List[SurveyDimensionValue]
+
+
+class SurveyResults(TypedDict):
+    survey_id: str
+    total_responses: int
+    #: 展示 / 关闭过的去重匿名标识数，受事件明细保留期影响。
+    shown: int
+    dismissed: int
+    questions: List[SurveyQuestionResult]
+    #: 可用的筛选值，不受当前筛选影响。
+    dimensions: SurveyResultDimensions
+
+
+class SurveyResponseItem(TypedDict):
+    id: str
+    distinct_id: str
+    #: ``{题目 key: 答案值}``。
+    answers: Dict[str, Any]
+    locale: Optional[str]
+    app_version: Optional[str]
+    platform: Optional[str]
+    platform_version: Optional[str]
+    country_code: Optional[str]
+    country_name: Optional[str]
+    region_name: Optional[str]
+    created_at: int
+
+
+class SurveyResponseListResponse(TypedDict):
+    total: int
+    data: List[SurveyResponseItem]
 
 
 #: 条款文档标识：``privacy-policy`` 隐私政策，``sdk-compliance`` SDK 合规性文档。

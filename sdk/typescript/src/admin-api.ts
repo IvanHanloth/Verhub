@@ -19,6 +19,8 @@ import type {
   FunnelOptions,
   FunnelResponse,
   ListEventDefinitionsOptions,
+  ListSurveyResponsesOptions,
+  ListSurveysOptions,
   PathsOptions,
   PathsResponse,
   RetentionOptions,
@@ -34,6 +36,7 @@ import type {
   CreateFeedbackInput,
   CreateLogInput,
   CreateProjectInput,
+  CreateSurveyInput,
   CreateVersionInput,
   DeleteSuccessResponse,
   FeedbackItem,
@@ -60,6 +63,11 @@ import type {
   ProjectItem,
   ProjectListResponse,
   ProjectStatistics,
+  SurveyItem,
+  SurveyListResponse,
+  SurveyResponseListResponse,
+  SurveyResults,
+  SurveyResultsOptions,
   TermsDocumentConfigListResponse,
   TermsDocumentConfigView,
   TermsDocumentSlug,
@@ -73,6 +81,7 @@ import type {
   UpdateGithubAppConfigInput,
   UpdateProjectGithubIntegrationInput,
   UpdateProjectInput,
+  UpdateSurveyInput,
   UpdateTermsDocumentInput,
   UpdateVersionInput,
   UpsertVersionInput,
@@ -766,7 +775,7 @@ export class AdminApi {
   }
 
   /**
-   * 代最终用户删除其全部事件明细（GDPR Art.17）。小时汇总不在删除范围内。
+   * 代最终用户删除其全部事件明细与调查答卷（GDPR Art.17）。小时汇总不在删除范围内。
    *
    * @param distinctId 要删除的匿名标识
    */
@@ -794,6 +803,119 @@ export class AdminApi {
     return this.http.request("POST", "/admin/projects/{projectKey}/events/purge", {
       pathParams: { projectKey: this.http.requireProjectKey() },
       body: compact({ ...input }),
+      auth: true,
+    })
+  }
+
+  // ---- 快速调查 ----
+
+  /**
+   * @param options 分页参数、状态筛选与标题 / 标识搜索
+   * @returns 绑定项目的调查，按创建时间倒序
+   */
+  listSurveys(options: ListSurveysOptions = {}): Promise<SurveyListResponse> {
+    return this.http.request("GET", "/admin/projects/{projectKey}/surveys", {
+      pathParams: { projectKey: this.http.requireProjectKey() },
+      query: {
+        limit: options.limit,
+        offset: options.offset,
+        status: options.status,
+        search: options.search,
+      },
+      auth: true,
+    })
+  }
+
+  /**
+   * @param surveyId 调查 id
+   */
+  getSurvey(surveyId: string): Promise<SurveyItem> {
+    return this.http.request("GET", "/admin/projects/{projectKey}/surveys/{id}", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      auth: true,
+    })
+  }
+
+  /**
+   * 创建调查，默认是草稿。
+   *
+   * @param input 调查字段；`status: "active"` 时创建即发布
+   */
+  createSurvey(input: CreateSurveyInput): Promise<SurveyItem> {
+    return this.http.request("POST", "/admin/projects/{projectKey}/surveys", {
+      pathParams: { projectKey: this.http.requireProjectKey() },
+      body: compact({ ...input }),
+      auth: true,
+    })
+  }
+
+  /**
+   * 更新调查，发布、暂停与结束也用它（改 `status`）。省略的字段保持原值，可空字段传
+   * null 清空，`trigger` 与 `translations` 传了就整体替换。
+   *
+   * 发布过的调查只能改题目文案，改动题目结构会得到 409，请改用 {@link AdminApi.duplicateSurvey}。
+   *
+   * @param surveyId 调查 id
+   * @param input 要改的字段
+   */
+  updateSurvey(surveyId: string, input: UpdateSurveyInput): Promise<SurveyItem> {
+    return this.http.request("PATCH", "/admin/projects/{projectKey}/surveys/{id}", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      body: compact({ ...input }),
+      auth: true,
+    })
+  }
+
+  /**
+   * 删除调查，连同已收集的答卷。
+   *
+   * @param surveyId 调查 id
+   */
+  deleteSurvey(surveyId: string): Promise<DeleteSuccessResponse> {
+    return this.http.request("DELETE", "/admin/projects/{projectKey}/surveys/{id}", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      auth: true,
+    })
+  }
+
+  /**
+   * 复制成一份新草稿，标识自动加后缀，不含答卷与起止时间。
+   *
+   * @param surveyId 被复制的调查 id
+   * @returns 新建的草稿
+   */
+  duplicateSurvey(surveyId: string): Promise<SurveyItem> {
+    return this.http.request("POST", "/admin/projects/{projectKey}/surveys/{id}/duplicate", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      auth: true,
+    })
+  }
+
+  /**
+   * @param surveyId 调查 id
+   * @param options 平台、应用版本、国家与时间筛选
+   * @returns 回收情况与各题统计
+   */
+  getSurveyResults(surveyId: string, options: SurveyResultsOptions = {}): Promise<SurveyResults> {
+    return this.http.request("GET", "/admin/projects/{projectKey}/surveys/{id}/results", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      query: { ...options },
+      auth: true,
+    })
+  }
+
+  /**
+   * @param surveyId 调查 id
+   * @param options 分页参数，以及与 {@link AdminApi.getSurveyResults} 相同的筛选项
+   * @returns 答卷明细，按提交时间倒序
+   */
+  listSurveyResponses(
+    surveyId: string,
+    options: ListSurveyResponsesOptions = {},
+  ): Promise<SurveyResponseListResponse> {
+    return this.http.request("GET", "/admin/projects/{projectKey}/surveys/{id}/responses", {
+      pathParams: { projectKey: this.http.requireProjectKey(), id: surveyId },
+      query: { ...options },
       auth: true,
     })
   }

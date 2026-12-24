@@ -307,8 +307,7 @@ export class EventsAdminController {
     @Param("projectKey") projectKey: string,
     @Param("distinctId") distinctId: string,
   ) {
-    const { deleted } = await this.ingestService.deleteSubject(projectKey, distinctId)
-    return { success: true, deleted }
+    return { success: true, ...(await this.ingestService.deleteSubject(projectKey, distinctId)) }
   }
 
   /**

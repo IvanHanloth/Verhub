@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use reqwest::Method;
 use serde_json::{Map, Value};
 
@@ -5,13 +7,14 @@ use crate::analytics::EventBatch;
 use crate::error::{Error, Result};
 use crate::http::{segment, Inner};
 use crate::models::*;
+use crate::surveys::{self, Survey, SurveyOptions};
 
 /// 公开接口，不需要凭据。
 ///
 /// 项目作用域的方法用客户端绑定的 `project_key`，不再逐次收项目参数。
 #[derive(Debug, Clone, Copy)]
 pub struct PublicApi<'a> {
-    pub(crate) inner: &'a Inner,
+    pub(crate) inner: &'a Arc<Inner>,
 }
 
 impl PublicApi<'_> {
@@ -258,58 +261,85 @@ impl PublicApi<'_> {
     ///
     /// Rust 版不起后台定时任务，攒着的最后一批要靠 [`PublicApi::flush`] 发出去。
     pub async fn track(&self, name: &str, properties: Option<Map<String, Value>>) -> Result<()> {
-        if self.inner.analytics().enqueue(name, properties) {
-            self.flush().await?;
+        let trigger = surveys::EventTrigger::capture(self.inner, name, properties.as_ref());
+        let (queue, project_key) = self.inner.bound_queue();
+        let due = queue.enqueue(name, properties, project_key.as_deref());
+        if let Some(trigger) = trigger {
+            surveys::event_tracked(self.inner, trigger);
+        }
+        if due {
+            flush_events(self.inner).await;
         }
         Ok(())
     }
 
-    /// 立即发送队列里的所有事件。进程退出前调一次，避免丢掉最后一批。
+    /// 立即发送队列里属于当前项目的所有事件。进程退出前调一次，避免丢掉最后一批。
     ///
     /// 发送失败时事件留在队列里等下次，本方法仍返回 `Ok(())`；失败原因走 `log`
-    /// 的 debug 级别。
+    /// 的 debug 级别。用过快速调查时，顺带补发没送出去的答卷。
     pub async fn flush(&self) -> Result<()> {
-        let queue = self.inner.analytics();
-        let key = match self.inner.project_key() {
-            Some(key) => key,
-            // 没绑定项目就无处可发。
-            None => return Ok(()),
-        };
-
-        while let Some(mut batch) = queue.take_batch() {
-            batch.app_version = self.inner.app_version();
-            let sent = batch.events.len();
-            let result: Result<IngestEventsResponse> = self
-                .inner
-                .request(
-                    Method::POST,
-                    &format!("/public/{}/events", segment(&key)),
-                    &[],
-                    Some(&batch),
-                    false,
-                )
-                .await;
-
-            match result {
-                Ok(_) => queue.commit(sent),
-                Err(err) => {
-                    log::debug!("verhub: 事件发送失败，稍后重试：{err}");
-                    queue.record_failure();
-                    return Ok(());
-                }
-            }
-        }
+        flush_events(self.inner).await;
+        surveys::flush(self.inner).await;
         Ok(())
     }
 
-    /// 停止采集、丢弃待发队列、删除本地匿名标识，并把退出标记写入本地。
+    // ---- 快速调查 ----
+
+    /// 注册调查回调。后台设为「启动时」或「事件发生时」触发的调查，到了该展示的
+    /// 时候会交给 `handler`；同一时刻只有一个回调，再次调用即替换。
+    ///
+    /// 必须在 tokio 运行时里调用（例如 `#[tokio::main]` 之内）。`handler` 在后台
+    /// 任务里执行，不要在里面阻塞：把 [`Survey`] 送进通道、交给界面线程，或自己
+    /// 再开任务。`handler` 里 panic 只记日志。
+    ///
+    /// 事件采集未开启、未同意或已退出时不请求也不展示；之后
+    /// [`grant_consent`](Self::grant_consent) / [`opt_in`](Self::opt_in) 会自动补上。
+    ///
+    /// ```no_run
+    /// # fn demo(client: verhub_sdk::VerhubClient) {
+    /// use verhub_sdk::SurveyOptions;
+    ///
+    /// let (sender, receiver) = std::sync::mpsc::channel();
+    /// client.public().on_survey(
+    ///     move |survey| {
+    ///         let _ = sender.send(survey);
+    ///     },
+    ///     SurveyOptions::default(),
+    /// );
+    /// # let _ = receiver;
+    /// # }
+    /// ```
+    pub fn on_survey<F>(&self, handler: F, options: SurveyOptions)
+    where
+        F: Fn(Survey) + Send + Sync + 'static,
+    {
+        surveys::register(self.inner, Arc::new(handler), options);
+    }
+
+    /// 取消调查回调，正在等待展示的调查也一并取消。
+    pub fn off_survey(&self) {
+        surveys::unregister(self.inner);
+    }
+
+    /// 按 key 取一条调查，用于「意见征集」按钮这类主动入口。`key` 忽略首尾空白与
+    /// 大小写。
+    ///
+    /// 当前使用者不符合条件、已提交或关闭过、采集未激活、网络不可用时返回 `None`，
+    /// 从不报错。不受展示间隔限制，也不要求先注册回调。
+    pub async fn get_survey(&self, key: &str, options: SurveyOptions) -> Option<Survey> {
+        surveys::find(self.inner, key, options).await
+    }
+
+    /// 停止采集、丢弃待发队列、删除本地匿名标识与调查状态，并把退出标记写入本地。
     pub fn opt_out(&self) {
         self.inner.analytics().opt_out();
+        surveys::opted_out(self.inner);
     }
 
     /// 撤销退出，并生成一个新的匿名标识。
     pub fn opt_in(&self) {
         self.inner.analytics().opt_in();
+        surveys::activated(self.inner);
     }
 
     /// 当前是否处于退出状态。
@@ -320,16 +350,21 @@ impl PublicApi<'_> {
     /// `require_consent` 模式下开闸。在此之前 SDK 不采集、不写盘，含匿名标识的生成。
     pub fn grant_consent(&self) {
         self.inner.analytics().grant_consent();
+        surveys::activated(self.inner);
     }
 
     /// 撤回同意，等价于 [`PublicApi::opt_out`] 并回到未同意状态。
     pub fn revoke_consent(&self) {
         self.inner.analytics().revoke_consent();
+        surveys::opted_out(self.inner);
     }
 
     /// 换一个新的匿名标识，切断与既往事件序列的关联。保持采集开启。
+    ///
+    /// 没送出去的调查答卷一并丢弃；展示过的调查不会因此再次弹出。
     pub fn reset_identity(&self) {
         self.inner.analytics().reset_identity();
+        surveys::identity_reset(self.inner);
     }
 
     /// 当前的匿名标识；未采集状态下为 `None`。
@@ -337,7 +372,7 @@ impl PublicApi<'_> {
         self.inner.analytics().current_distinct_id()
     }
 
-    /// 导出本机匿名标识下的全部事件明细（GDPR Art.15 / Art.20）。
+    /// 导出本机匿名标识下的全部事件明细与调查答卷（GDPR Art.15 / Art.20）。
     ///
     /// `distinct_id` 传 `None` 则用当前标识；没有可用标识时返回
     /// [`Error::MissingDistinctId`]。
@@ -355,9 +390,10 @@ impl PublicApi<'_> {
             .await
     }
 
-    /// 删除本机匿名标识下的全部事件明细（GDPR Art.17）。
+    /// 删除本机匿名标识下的全部事件明细与调查答卷（GDPR Art.17）。
     ///
-    /// 小时汇总不在删除范围内。`distinct_id` 传 `None` 则用当前标识；没有可用
+    /// 删除成功后，该标识在本地没送出去的调查答卷也一并丢弃。小时汇总不在删除
+    /// 范围内。`distinct_id` 传 `None` 则用当前标识；没有可用
     /// 标识时返回 [`Error::MissingDistinctId`]。
     pub async fn delete_my_data(
         &self,
@@ -365,15 +401,12 @@ impl PublicApi<'_> {
     ) -> Result<EventSubjectDeleteResponse> {
         let key = self.inner.require_project_key()?;
         let id = self.require_distinct_id(distinct_id)?;
-        self.inner
-            .request::<_, ()>(
-                Method::DELETE,
-                &format!("/public/{}/events/me", segment(&key)),
-                &[("distinct_id", Some(id))],
-                None,
-                false,
-            )
-            .await
+        let path = format!("/public/{}/events/me", segment(&key));
+        let query = [("distinct_id", Some(id.clone()))];
+        let request = self
+            .inner
+            .request::<_, ()>(Method::DELETE, &path, &query, None, false);
+        surveys::forget_answers_after(self.inner, &id, request).await
     }
 
     /// 直接发一批事件，绕过本地队列。常规入口是 [`PublicApi::track`]。
@@ -399,5 +432,35 @@ impl PublicApi<'_> {
             .map(str::to_string)
             .or_else(|| self.inner.analytics().current_distinct_id())
             .ok_or(Error::MissingDistinctId)
+    }
+}
+
+/// 发完当前项目的事件；失败时事件留在队列里。
+pub(crate) async fn flush_events(inner: &Inner) {
+    // 没绑定项目就无处可发。
+    let (queue, Some(key)) = inner.bound_queue() else {
+        return;
+    };
+
+    while let Some(mut batch) = queue.take_batch(Some(&key)) {
+        batch.app_version = inner.app_version();
+        let result: Result<IngestEventsResponse> = inner
+            .request(
+                Method::POST,
+                &format!("/public/{}/events", segment(&key)),
+                &[],
+                Some(&batch),
+                false,
+            )
+            .await;
+
+        match result {
+            Ok(_) => queue.commit(&batch.events),
+            Err(err) => {
+                log::debug!("verhub: 事件发送失败，稍后重试：{err}");
+                queue.record_failure();
+                return;
+            }
+        }
     }
 }

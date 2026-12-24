@@ -15,6 +15,7 @@ import { HealthModule } from "./health/health.module"
 import { LogsModule } from "./logs/logs.module"
 import { ProjectsModule } from "./projects/projects.module"
 import { StatsModule } from "./stats/stats.module"
+import { SurveysModule } from "./surveys/surveys.module"
 import { TermsModule } from "./terms/terms.module"
 import { TranslationModule } from "./translation/translation.module"
 import { VersionsModule } from "./versions/versions.module"
@@ -52,6 +53,7 @@ function publicRateLimit(): number {
     FeedbacksModule,
     LogsModule,
     EventsModule,
+    SurveysModule,
     StatsModule,
     WebhooksModule,
     GithubAppModule,

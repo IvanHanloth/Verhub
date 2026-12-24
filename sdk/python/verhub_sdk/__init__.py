@@ -25,6 +25,7 @@ from ._http import (
     detect_platform_version,
     format_client_time,
 )
+from ._surveys import AsyncSurvey, Survey
 from ._unset import UNSET, UnsetType
 from ._worker import BackgroundWorker
 from .admin_api import AdminApi
@@ -54,6 +55,8 @@ __all__ = [
     "PublicApi",
     "AdminApi",
     "BackgroundWorker",
+    "Survey",
+    "AsyncSurvey",
     "EventQueue",
     "AsyncEventQueue",
     "MemoryStorage",

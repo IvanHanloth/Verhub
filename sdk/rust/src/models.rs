@@ -173,6 +173,10 @@ pub struct ProjectItem {
     /// 旧版服务端不返回此字段，按不限处理。
     #[serde(default)]
     pub event_new_ids_per_ip_daily: i32,
+    /// 两次自动弹出调查之间至少间隔的天数，0 表示不限。仅管理接口返回，
+    /// 旧版服务端不返回此字段，均为 None。
+    #[serde(default)]
+    pub survey_cooldown_days: Option<i32>,
     /// 改名后保留的旧 Project Key（别名），均可访问到本项目。新到旧排序。
     #[serde(default)]
     pub aliases: Vec<String>,
@@ -359,6 +363,9 @@ pub struct EventSubjectExport {
     pub distinct_id: String,
     pub total: i64,
     pub data: Vec<EventSubjectRecord>,
+    /// 该标识提交过的调查答卷。旧版服务端不返回此字段，按空处理。
+    #[serde(default)]
+    pub survey_responses: Vec<SurveySubjectResponse>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -377,6 +384,9 @@ pub struct EventSubjectDeleteResponse {
     pub success: bool,
     /// 删除的事件明细条数。日活去重记录一并删除但不计入此数。
     pub deleted: i64,
+    /// 删除的调查答卷数。旧版服务端不返回此字段，按 0 处理。
+    #[serde(default)]
+    pub deleted_survey_responses: i64,
 }
 
 // ---- 条款文档 ----
@@ -1042,6 +1052,9 @@ pub struct CreateProjectInput {
     /// 单个来源地址每天能带进来的新匿名标识数，0..=100000，0 表示不限，默认 200。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_new_ids_per_ip_daily: Option<u32>,
+    /// 两次自动弹出调查之间至少间隔的天数，0..=365，0 表示不限，默认 7。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub survey_cooldown_days: Option<u32>,
     /// 项目名称与描述的译文。传了就整体替换全部译文，空数组即清空；不传则不动。
     /// 语言必须先在项目里注册（同义标签同样算命中），否则整个请求 400。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1089,6 +1102,9 @@ pub struct UpdateProjectInput {
     /// 单个来源地址每天能带进来的新匿名标识数，0..=100000，0 表示不限，默认 200。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_new_ids_per_ip_daily: Option<u32>,
+    /// 两次自动弹出调查之间至少间隔的天数，0..=365，0 表示不限，默认 7。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub survey_cooldown_days: Option<u32>,
     /// 传了即整体替换全部译文，空数组即清空；不传则保持原样。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translations: Option<Vec<ProjectTranslation>>,
@@ -1743,4 +1759,587 @@ pub struct TranslationResult {
     pub model: String,
     /// 译文，键与请求中非空的字段一一对应。
     pub fields: HashMap<String, String>,
+}
+
+// ---- 快速调查 ----
+
+/// 选择题的一个选项。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurveyChoice {
+    /// 选项 key，提交答案时用它。
+    pub key: String,
+    /// 显示文字。
+    pub label: String,
+}
+
+impl SurveyChoice {
+    /// 由 key 与显示文字构造。
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+        }
+    }
+}
+
+/// 调查的一道题。公共字段在这里，各题型自己的字段在 [`kind`](Self::kind)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SurveyQuestion {
+    /// 题目 key，调查内唯一，提交答案时用它。
+    pub key: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 是否必答。
+    #[serde(default = "default_true")]
+    pub required: bool,
+    /// 题型与该题型的字段。
+    #[serde(flatten)]
+    pub kind: SurveyQuestionKind,
+}
+
+/// 题型。答案值的类型写在每个变体上。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SurveyQuestionKind {
+    /// 是非题。答案是 `bool`。
+    Boolean {
+        /// 「是」按钮的文字。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        true_label: Option<String>,
+        /// 「否」按钮的文字。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        false_label: Option<String>,
+    },
+    /// 评分题。答案是 `min..=max` 内的整数。
+    Rating {
+        min: i64,
+        max: i64,
+        /// 最低分旁的说明。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_label: Option<String>,
+        /// 最高分旁的说明。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_label: Option<String>,
+    },
+    /// 单选题。答案是选项的 `key`。
+    SingleChoice {
+        options: Vec<SurveyChoice>,
+        /// 是否打乱选项顺序，仅管理接口使用；客户端拿到的已是打乱后的顺序。
+        #[serde(default)]
+        shuffle: bool,
+    },
+    /// 多选题。答案是选项 `key` 的数组。
+    MultipleChoice {
+        options: Vec<SurveyChoice>,
+        /// 最多选几项，`None` 表示不限。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_selections: Option<u32>,
+        /// 含义同单选题。
+        #[serde(default)]
+        shuffle: bool,
+    },
+    /// 文本题。答案是字符串。
+    Text {
+        /// 最多多少个字符。
+        max_length: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder: Option<String>,
+    },
+    /// 当前 SDK 版本不认识的题型，保留原始字段（含 `type`）。
+    #[serde(untagged)]
+    Other(JsonObject),
+}
+
+impl SurveyQuestion {
+    /// 以给定题型构造一道必答题。
+    pub fn new(key: impl Into<String>, title: impl Into<String>, kind: SurveyQuestionKind) -> Self {
+        Self {
+            key: key.into(),
+            title: title.into(),
+            description: None,
+            required: true,
+            kind,
+        }
+    }
+
+    /// 是非题，按钮文字用默认值。
+    pub fn boolean(key: impl Into<String>, title: impl Into<String>) -> Self {
+        Self::new(
+            key,
+            title,
+            SurveyQuestionKind::Boolean {
+                true_label: None,
+                false_label: None,
+            },
+        )
+    }
+
+    /// 评分题，`min` 为 0 或 1，`max` 为 2..=10。NPS 用 0 到 10。
+    pub fn rating(key: impl Into<String>, title: impl Into<String>, min: i64, max: i64) -> Self {
+        Self::new(
+            key,
+            title,
+            SurveyQuestionKind::Rating {
+                min,
+                max,
+                min_label: None,
+                max_label: None,
+            },
+        )
+    }
+
+    /// 单选题，2..=10 个选项。
+    pub fn single_choice(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        options: Vec<SurveyChoice>,
+    ) -> Self {
+        Self::new(
+            key,
+            title,
+            SurveyQuestionKind::SingleChoice {
+                options,
+                shuffle: false,
+            },
+        )
+    }
+
+    /// 多选题，2..=10 个选项，不限选几项。
+    pub fn multiple_choice(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        options: Vec<SurveyChoice>,
+    ) -> Self {
+        Self::new(
+            key,
+            title,
+            SurveyQuestionKind::MultipleChoice {
+                options,
+                max_selections: None,
+                shuffle: false,
+            },
+        )
+    }
+
+    /// 选填的文本题，最多 500 字。
+    pub fn text(key: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            required: false,
+            ..Self::new(
+                key,
+                title,
+                SurveyQuestionKind::Text {
+                    max_length: 500,
+                    placeholder: None,
+                },
+            )
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// 一份答案：题目 key 到答案值。没答的选填题不放进来即可。
+///
+/// ```
+/// use verhub_sdk::SurveyAnswers;
+///
+/// let answers = SurveyAnswers::new()
+///     .with("recommend", true)               // 是非题
+///     .with("score", 5)                      // 评分题
+///     .with("plan", "pro")                   // 单选题：选项 key
+///     .with("features", vec!["sync", "api"]) // 多选题：选项 key 的数组
+///     .with("comment", "很好用");            // 文本题
+/// # assert_eq!(answers.len(), 5);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SurveyAnswers(JsonObject);
+
+impl SurveyAnswers {
+    /// 空答案。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 放入一题的答案并返回自身，用于链式构造。同一题重复放入以最后一次为准。
+    pub fn with(mut self, key: impl Into<String>, value: impl Into<JsonValue>) -> Self {
+        self.insert(key, value);
+        self
+    }
+
+    /// 放入一题的答案，用于逐题收集。
+    pub fn insert(&mut self, key: impl Into<String>, value: impl Into<JsonValue>) {
+        self.0.insert(key.into(), value.into());
+    }
+
+    /// 取一题的答案。
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+        self.0.get(key)
+    }
+
+    /// 已答的题数。
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// 是否一题都没答。
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<JsonObject> for SurveyAnswers {
+    fn from(answers: JsonObject) -> Self {
+        Self(answers)
+    }
+}
+
+/// 调查状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SurveyStatus {
+    /// 草稿，公开接口取不到。
+    Draft,
+    /// 进行中。
+    Active,
+    /// 已暂停，可恢复。
+    Paused,
+    /// 已结束，可重新开启。
+    Ended,
+}
+
+impl SurveyStatus {
+    /// 契约里的字符串形式，用于查询参数。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SurveyStatus::Draft => "draft",
+            SurveyStatus::Active => "active",
+            SurveyStatus::Paused => "paused",
+            SurveyStatus::Ended => "ended",
+        }
+    }
+}
+
+/// 调查的触发方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SurveyTriggerType {
+    /// 只由应用主动获取。
+    #[default]
+    Manual,
+    /// 应用启动时弹出。
+    Startup,
+    /// 发生指定事件时弹出。
+    Event,
+}
+
+/// 触发设置。更新时整体替换。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SurveyTrigger {
+    #[serde(rename = "type")]
+    pub kind: SurveyTriggerType,
+    /// 事件名，仅 [`SurveyTriggerType::Event`]。
+    #[serde(default)]
+    pub event: Option<String>,
+    /// 第几次命中起弹出，1..=100。
+    pub count: u32,
+    /// 事件属性的等值条件，全部满足才算命中，最多 5 个键。
+    #[serde(default)]
+    pub properties: Option<JsonObject>,
+    /// 命中后等多少秒再弹出，0..=600。
+    pub delay_seconds: u32,
+}
+
+impl Default for SurveyTrigger {
+    fn default() -> Self {
+        Self {
+            kind: SurveyTriggerType::Manual,
+            event: None,
+            count: 1,
+            properties: None,
+            delay_seconds: 0,
+        }
+    }
+}
+
+/// 一道题在某个语言下的文案，留空的字段回落到默认文案。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SurveyQuestionTranslation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub true_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub false_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// 选项 key 到显示文字。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<HashMap<String, String>>,
+}
+
+/// 调查在某个语言下的译文，留空的字段回落到默认文案。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SurveyTranslation {
+    /// 须是项目已注册的语言。
+    pub locale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 题目 key 到该题译文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<HashMap<String, SurveyQuestionTranslation>>,
+}
+
+/// 管理端看到的一条调查。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SurveyItem {
+    pub id: String,
+    pub key: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: SurveyStatus,
+    pub questions: Vec<SurveyQuestion>,
+    pub trigger: SurveyTrigger,
+    /// 投放平台，空表示不限。
+    #[serde(default)]
+    pub platforms: Vec<Platform>,
+    pub min_comparable_version: Option<String>,
+    pub max_comparable_version: Option<String>,
+    /// 投放语言，空表示不限。
+    #[serde(default)]
+    pub locales: Vec<String>,
+    /// 投放国家（ISO 3166-1 两位代码），空表示不限。
+    #[serde(default)]
+    pub countries: Vec<String>,
+    /// 抽样比例，1..=100。
+    pub sample_percent: u32,
+    /// 答卷数上限，`None` 表示不限。
+    pub max_responses: Option<i64>,
+    pub starts_at: Option<i64>,
+    pub ends_at: Option<i64>,
+    /// 已收到的答卷数。
+    pub response_count: i64,
+    /// 发布过之后为 true，此后只能改题目文案。
+    pub questions_locked: bool,
+    #[serde(default)]
+    pub translations: Vec<SurveyTranslation>,
+    /// 首次发布的时间。
+    pub published_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub type SurveyListResponse = ListResponse<SurveyItem>;
+
+/// 调查列表的筛选与分页。
+#[derive(Debug, Clone, Default)]
+pub struct ListSurveysOptions {
+    pub status: Option<SurveyStatus>,
+    /// 按标题或 key 搜索。
+    pub search: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// 新建调查。`key`、`title`、`questions` 必填，其余省略即用默认值。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CreateSurveyInput {
+    /// 项目内唯一，小写字母、数字、下划线与连字符，最长 64。
+    pub key: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 只能是 `Draft`（默认）或 `Active`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<SurveyStatus>,
+    /// 1..=3 题。
+    pub questions: Vec<SurveyQuestion>,
+    /// 默认只由应用主动获取。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<SurveyTrigger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platforms: Option<Vec<Platform>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_comparable_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_comparable_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locales: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub countries: Option<Vec<String>>,
+    /// 抽样比例，1..=100，默认 100。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_percent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_responses: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translations: Option<Vec<SurveyTranslation>>,
+}
+
+/// 更新调查。`None` 的字段不提交、保持原值；双层 `Option` 的字段用 `Some(None)` 清空。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct UpdateSurveyInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<SurveyStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<SurveyQuestion>>,
+    /// 传了即整体替换。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<SurveyTrigger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platforms: Option<Vec<Platform>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_comparable_version: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_comparable_version: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locales: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub countries: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_percent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_responses: Option<Option<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<Option<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<Option<i64>>,
+    /// 传了即整体替换全部译文，空数组即清空；不传则保持原样。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translations: Option<Vec<SurveyTranslation>>,
+}
+
+/// 调查结果的筛选条件。
+#[derive(Debug, Clone, Default)]
+pub struct SurveyResultsOptions {
+    pub platform: Option<Platform>,
+    pub app_version: Option<String>,
+    /// ISO 3166-1 两位代码。
+    pub country_code: Option<String>,
+    pub start_time: Option<i64>,
+    pub end_time: Option<i64>,
+}
+
+/// 答卷明细的筛选与分页。
+#[derive(Debug, Clone, Default)]
+pub struct ListSurveyResponsesOptions {
+    pub filter: SurveyResultsOptions,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// 某个答案的计数。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SurveyDistributionItem {
+    /// 答案值：是非题为布尔，评分题为整数，选择题为选项 key。
+    pub value: JsonValue,
+    /// 显示文字；服务端没有给出时为 None。
+    #[serde(default)]
+    pub label: Option<String>,
+    pub count: i64,
+}
+
+/// 一道题的统计。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SurveyQuestionResult {
+    pub key: String,
+    /// 题型，取值同题目的 `type`。
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub title: String,
+    /// 答了这题的人数。
+    pub answered: i64,
+    /// 平均分，仅评分题。
+    pub average: Option<f64>,
+    /// NPS，仅 0 到 10 的评分题。
+    pub nps: Option<f64>,
+    /// 各答案的计数；文本题为空。
+    pub distribution: Vec<SurveyDistributionItem>,
+}
+
+/// 可选的筛选值之一。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SurveyDimensionItem {
+    pub value: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub count: i64,
+}
+
+/// 结果里出现过的平台、版本与国家，不受筛选影响。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SurveyDimensions {
+    pub platforms: Vec<SurveyDimensionItem>,
+    pub app_versions: Vec<SurveyDimensionItem>,
+    pub countries: Vec<SurveyDimensionItem>,
+}
+
+/// 一条调查的结果。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SurveyResults {
+    pub survey_id: String,
+    pub total_responses: i64,
+    /// 展示过的人数，受事件明细保留天数影响。
+    pub shown: i64,
+    /// 关闭过的人数，受事件明细保留天数影响。
+    pub dismissed: i64,
+    pub questions: Vec<SurveyQuestionResult>,
+    pub dimensions: SurveyDimensions,
+}
+
+/// 一份答卷。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SurveyResponseItem {
+    pub id: String,
+    pub distinct_id: String,
+    pub answers: SurveyAnswers,
+    pub locale: Option<String>,
+    pub app_version: Option<String>,
+    pub platform: Option<Platform>,
+    pub platform_version: Option<String>,
+    pub country_code: Option<String>,
+    pub country_name: Option<String>,
+    pub region_name: Option<String>,
+    pub created_at: i64,
+}
+
+pub type SurveyResponseListResponse = ListResponse<SurveyResponseItem>;
+
+/// 数据导出里的一份答卷。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SurveySubjectResponse {
+    pub survey_id: String,
+    pub survey_key: String,
+    pub answers: SurveyAnswers,
+    pub locale: Option<String>,
+    pub app_version: Option<String>,
+    pub platform: Option<Platform>,
+    pub platform_version: Option<String>,
+    pub country_code: Option<String>,
+    pub country_name: Option<String>,
+    pub region_name: Option<String>,
+    pub created_at: i64,
 }

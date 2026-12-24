@@ -14,6 +14,8 @@ export type PublicEndpoint =
   | "FEEDBACK_SUBMIT"
   | "LOG_UPLOAD"
   | "EVENT_INGEST"
+  | "SURVEY_LIST"
+  | "SURVEY_SUBMIT"
 
 export type { StatPlatform } from "@/lib/platform"
 
@@ -124,6 +126,8 @@ export const ENDPOINT_LABELS: Record<PublicEndpoint, string> = {
   FEEDBACK_SUBMIT: "反馈提交",
   LOG_UPLOAD: "日志上报",
   EVENT_INGEST: "行为事件",
+  SURVEY_LIST: "调查清单",
+  SURVEY_SUBMIT: "调查提交",
 }
 
 export { STAT_PLATFORM_LABELS as PLATFORM_LABELS } from "@/lib/platform"

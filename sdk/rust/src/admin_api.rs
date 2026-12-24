@@ -979,7 +979,7 @@ impl AdminApi<'_> {
             .await
     }
 
-    /// 代最终用户删除其全部事件明细（GDPR Art.17）。小时汇总不在删除范围内。
+    /// 代最终用户删除其全部事件明细与调查答卷（GDPR Art.17）。小时汇总不在删除范围内。
     pub async fn delete_event_subject(
         &self,
         distinct_id: &str,
@@ -994,6 +994,168 @@ impl AdminApi<'_> {
                     segment(distinct_id)
                 ),
                 &[],
+                None,
+                true,
+            )
+            .await
+    }
+
+    // ---- 快速调查 ----
+
+    /// 取调查列表，按创建时间倒序。
+    pub async fn list_surveys(&self, options: &ListSurveysOptions) -> Result<SurveyListResponse> {
+        let key = self.inner.require_project_key()?;
+        self.inner
+            .request::<_, ()>(
+                Method::GET,
+                &format!("/admin/projects/{}/surveys", segment(&key)),
+                &[
+                    ("status", options.status.map(|v| v.as_str().to_string())),
+                    ("search", options.search.clone()),
+                    ("limit", options.limit.map(|v| v.to_string())),
+                    ("offset", options.offset.map(|v| v.to_string())),
+                ],
+                None,
+                true,
+            )
+            .await
+    }
+
+    /// 取单条调查。
+    pub async fn get_survey(&self, survey_id: &str) -> Result<SurveyItem> {
+        let key = self.inner.require_project_key()?;
+        self.inner
+            .request::<_, ()>(
+                Method::GET,
+                &format!(
+                    "/admin/projects/{}/surveys/{}",
+                    segment(&key),
+                    segment(survey_id)
+                ),
+                &[],
+                None,
+                true,
+            )
+            .await
+    }
+
+    /// 新建调查。`status` 省略为草稿，给 `Active` 则直接发布。
+    pub async fn create_survey(&self, input: &CreateSurveyInput) -> Result<SurveyItem> {
+        let key = self.inner.require_project_key()?;
+        self.inner
+            .request(
+                Method::POST,
+                &format!("/admin/projects/{}/surveys", segment(&key)),
+                &[],
+                Some(input),
+                true,
+            )
+            .await
+    }
+
+    /// 更新调查，含发布、暂停与结束（改 `status`）。省略的字段保持原值，
+    /// `Some(None)` 的字段被置空。
+    ///
+    /// 发布过的调查只能改题目文案，改题目结构会得到 409；要改结构先用
+    /// [`duplicate_survey`](Self::duplicate_survey) 复制一份。
+    pub async fn update_survey(
+        &self,
+        survey_id: &str,
+        input: &UpdateSurveyInput,
+    ) -> Result<SurveyItem> {
+        let key = self.inner.require_project_key()?;
+        self.inner
+            .request(
+                Method::PATCH,
+                &format!(
+                    "/admin/projects/{}/surveys/{}",
+                    segment(&key),
+                    segment(survey_id)
+                ),
+                &[],
+                Some(input),
+                true,
+            )
+            .await
+    }
+
+    /// 删除调查，连同它的全部答卷。
+    pub async fn delete_survey(&self, survey_id: &str) -> Result<DeleteSuccessResponse> {
+        let key = self.inner.require_project_key()?;
+        self.inner
+            .request::<_, ()>(
+                Method::DELETE,
+                &format!(
+                    "/admin/projects/{}/surveys/{}",
+                    segment(&key),
+                    segment(survey_id)
+                ),
+                &[],
+                None,
+                true,
+            )
+            .await
+    }
+
+    /// 复制成一份新草稿，不带答卷与起止时间。
+    pub async fn duplicate_survey(&self, survey_id: &str) -> Result<SurveyItem> {
+        let key = self.inner.require_project_key()?;
+        self.inner
+            .request::<_, ()>(
+                Method::POST,
+                &format!(
+                    "/admin/projects/{}/surveys/{}/duplicate",
+                    segment(&key),
+                    segment(survey_id)
+                ),
+                &[],
+                None,
+                true,
+            )
+            .await
+    }
+
+    /// 取调查结果：展示、关闭与提交数，以及各题的分布。
+    pub async fn get_survey_results(
+        &self,
+        survey_id: &str,
+        options: &SurveyResultsOptions,
+    ) -> Result<SurveyResults> {
+        let key = self.inner.require_project_key()?;
+        self.inner
+            .request::<_, ()>(
+                Method::GET,
+                &format!(
+                    "/admin/projects/{}/surveys/{}/results",
+                    segment(&key),
+                    segment(survey_id)
+                ),
+                &survey_filters(options),
+                None,
+                true,
+            )
+            .await
+    }
+
+    /// 取答卷明细，按提交时间倒序。
+    pub async fn list_survey_responses(
+        &self,
+        survey_id: &str,
+        options: &ListSurveyResponsesOptions,
+    ) -> Result<SurveyResponseListResponse> {
+        let key = self.inner.require_project_key()?;
+        let mut query = survey_filters(&options.filter).to_vec();
+        query.push(("limit", options.limit.map(|v| v.to_string())));
+        query.push(("offset", options.offset.map(|v| v.to_string())));
+        self.inner
+            .request::<_, ()>(
+                Method::GET,
+                &format!(
+                    "/admin/projects/{}/surveys/{}/responses",
+                    segment(&key),
+                    segment(survey_id)
+                ),
+                &query,
                 None,
                 true,
             )
@@ -1275,5 +1437,16 @@ fn range_query(options: &EventRangeOptions) -> [(&'static str, Option<String>); 
             "tz_offset_minutes",
             options.tz_offset_minutes.map(|v| v.to_string()),
         ),
+    ]
+}
+
+/// 结果与答卷明细共用的筛选参数。
+fn survey_filters(options: &SurveyResultsOptions) -> [(&'static str, Option<String>); 5] {
+    [
+        ("platform", options.platform.map(|v| v.as_str().to_string())),
+        ("app_version", options.app_version.clone()),
+        ("country_code", options.country_code.clone()),
+        ("start_time", options.start_time.map(|v| v.to_string())),
+        ("end_time", options.end_time.map(|v| v.to_string())),
     ]
 }

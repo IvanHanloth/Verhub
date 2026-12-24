@@ -64,7 +64,7 @@ use crate::http::Inner;
 use crate::models::HealthResponse;
 
 /// SDK 版本号，跟随主仓库版本。
-pub const VERHUB_SDK_VERSION: &str = "0.2.12";
+pub const VERHUB_SDK_VERSION: &str = "0.2.13";
 
 /// Verhub SDK 入口。
 ///
